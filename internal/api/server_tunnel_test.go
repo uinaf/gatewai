@@ -146,8 +146,19 @@ func TestServerWebsocketTunnel_EndToEndAndTenantIsolation(t *testing.T) {
 		t.Fatalf("Dial server without type = (%v, %v, %s), want 400 invalid or missing type", badResp, errBadDial, string(badBody))
 	}
 
-	srvA1 := dialServerTunnelWithType(t, httpSrv.URL, "tenant-a", wstunnel.RoleServer, "srv-a1", "Server A1", "cpa-desktop")
-	_ = dialServerTunnelWithType(t, httpSrv.URL, "tenant-b", wstunnel.RoleServer, "srv-b1", "Server B1", "cpa-cloud")
+	register := func(tenant, id, name, kind string) {
+		t.Helper()
+		observer := dialServerTunnel(t, httpSrv.URL, tenant, wstunnel.RoleClient, "observer", "Observer")
+		_ = readServerTunnelJSON(t, observer)
+		_ = dialServerTunnelWithType(t, httpSrv.URL, tenant, wstunnel.RoleServer, id, name, kind)
+		event := readServerTunnelJSON(t, observer)
+		if event.Get("type").String() != wstunnel.ControlTypeServerOnline || event.Get("server.uuid").String() != id {
+			t.Fatalf("unexpected registration for %s: %s", tenant, event.Raw)
+		}
+		_ = observer.Close()
+	}
+	register("tenant-a", "srv-a1", "Server A1", "cpa-desktop")
+	register("tenant-b", "srv-b1", "Server B1", "cpa-cloud")
 
 	cliA := dialServerTunnel(t, httpSrv.URL, "tenant-a", wstunnel.RoleClient, "cli-a1", "Client A1")
 	initList := readServerTunnelJSON(t, cliA)
@@ -200,7 +211,6 @@ func TestServerWebsocketTunnel_EndToEndAndTenantIsolation(t *testing.T) {
 		offline.Get("server.type").String() != "build-runner" {
 		t.Fatalf("unexpected server_offline event: %s", offline.Raw)
 	}
-	_ = srvA1
 }
 
 func TestServerWebsocketTunnel_NonGetMethodsReturn405AndPreserveCORSOptions(t *testing.T) {
@@ -366,9 +376,13 @@ func TestServerWebsocketTunnel_HotReloadRevokesRemovedKeyOnly(t *testing.T) {
 	httpSrv := httptest.NewServer(apiSrv.Handler())
 	t.Cleanup(httpSrv.Close)
 
-	srvKeep := dialServerTunnel(t, httpSrv.URL, "key-keep", wstunnel.RoleServer, "s-keep", "Keep Server")
 	cliKeep := dialServerTunnel(t, httpSrv.URL, "key-keep", wstunnel.RoleClient, "c-keep", "Keep Client")
 	_ = readServerTunnelJSON(t, cliKeep)
+	srvKeep := dialServerTunnel(t, httpSrv.URL, "key-keep", wstunnel.RoleServer, "s-keep", "Keep Server")
+	online := readServerTunnelJSON(t, cliKeep)
+	if online.Get("type").String() != wstunnel.ControlTypeServerOnline || online.Get("server.uuid").String() != "s-keep" {
+		t.Fatalf("unexpected server_online event: %s", online.Raw)
+	}
 
 	cliRevoke := dialServerTunnel(t, httpSrv.URL, "key-revoke", wstunnel.RoleClient, "c-revoke", "Revoke Client")
 	_ = readServerTunnelJSON(t, cliRevoke)

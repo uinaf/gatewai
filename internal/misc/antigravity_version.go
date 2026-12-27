@@ -95,6 +95,10 @@ func StartAntigravityVersionUpdaterWithProxyProvider(ctx context.Context, proxyP
 }
 
 func startAntigravityVersionUpdater(ctx context.Context, proxyURL string, proxyProvider func() string, replaceActive bool) {
+	if uinafNoAntigravityVersionFetch {
+		log.Info("antigravity version refresh disabled; reporting the fallback version")
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

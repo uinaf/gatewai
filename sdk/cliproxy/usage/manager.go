@@ -648,6 +648,8 @@ var closedDoneCh = func() chan struct{} {
 
 // Manager maintains a queue of usage records and delivers them to registered plugins.
 type Manager struct {
+	BeforeDispatch Plugin
+
 	mu         sync.Mutex
 	cond       *sync.Cond
 	queue      []queueItem
@@ -839,6 +841,9 @@ func (m *Manager) Publish(ctx context.Context, record Record) {
 		}
 	}
 	ctx = WithCapturedIdentity(ctx, record.APIKey, record.AccessProvider, record.IsNativeKey)
+	if m.BeforeDispatch != nil && !record.Fail.StateOnly {
+		safeInvoke(m.BeforeDispatch, ctx, record)
+	}
 	if record.Detail.Measurements != nil {
 		record.Detail.Measurements = MeasurementsPtr(record.Detail.MeasurementSlice())
 	}

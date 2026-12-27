@@ -8,6 +8,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 )
 
@@ -33,6 +34,15 @@ func (h *Handler) GetUsageQueue(c *gin.Context) {
 		return
 	}
 
+	if redisqueue.Durable != nil {
+		if c.GetHeader("X-Gatewai-Delivery") != "1" {
+			c.AbortWithStatus(http.StatusConflict)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, redisqueue.Durable.Read(count))
+		return
+	}
 	items := redisqueue.PopOldest(count)
 	records := make([]usageQueueRecord, 0, len(items))
 	for _, item := range items {
@@ -40,6 +50,24 @@ func (h *Handler) GetUsageQueue(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, records)
+}
+
+func (h *Handler) AckUsageQueue(c *gin.Context) {
+	if redisqueue.Durable == nil {
+		c.AbortWithStatus(http.StatusConflict)
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32768)
+	var ids []uuid.UUID
+	if c.ShouldBindJSON(&ids) != nil || len(ids) == 0 || len(ids) > 500 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	if redisqueue.Durable.Ack(ids) != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"acknowledged": true})
 }
 
 func parseUsageQueueCount(value string) (int, error) {

@@ -17,10 +17,10 @@ func init() {
 	coreusage.DefaultManager().SetQueueSink(&usageQueuePlugin{})
 }
 
-type usageQueuePlugin struct{}
+type usageQueuePlugin struct{ synchronous bool }
 
 func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Record) {
-	if p == nil {
+	if p == nil || p.synchronous != (Durable != nil) {
 		return
 	}
 	selectionID := strings.TrimSpace(record.SelectionID)
@@ -167,6 +167,10 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		ResponseHeaders:  record.ResponseHeaders,
 	}
 
+	if Durable != nil {
+		Durable.publish(detail, usageDetail.TokenBreakdown, provider, modelName, reasoningEffort, serviceTier, apiKey)
+		return
+	}
 	payload, err := json.Marshal(queuedUsageDetail{
 		requestDetail:         detail,
 		AccountingVersion:     coreusage.TokenAccountingSchemaVersion,

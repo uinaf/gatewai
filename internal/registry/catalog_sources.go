@@ -76,6 +76,9 @@ func (u *catalogUpdater) configure(ctx context.Context, source string) {
 }
 
 func (u *catalogUpdater) configureWithProxy(ctx context.Context, source, proxyURL string) {
+	if uinafEmbedOnlyCatalogs && source == "" {
+		source = embeddedCatalogSource
+	}
 	proxyKey := ""
 	if isRemoteCatalogSource(source) {
 		proxyKey = strings.TrimSpace(proxyURL)

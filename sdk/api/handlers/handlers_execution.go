@@ -72,12 +72,15 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	if decisions {
 		providers, errMsg = h.decisionsModelProviders(modelName, execOptions.ForcedProvider)
 	} else {
-		providers, normalizedModel, errMsg = h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+		providers, normalizedModel, errMsg = h.providersForExecution(uinafResolveAutoModel(ctx, modelName), originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
 		if errMsg == nil {
 			providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
 			explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
 			providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
 		}
+	}
+	if errMsg == nil {
+		providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
 	}
 	if errMsg != nil {
 		return nil, nil, errMsg
@@ -175,7 +178,10 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	if routeDecision.ExecutorPluginID != "" {
 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions, ctx)
+	providers, normalizedModel, errMsg := h.providersForExecution(uinafResolveAutoModel(ctx, modelName), originalRequestedModel, false, routeDecision, execOptions, ctx)
+	if errMsg == nil {
+		providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
+	}
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}

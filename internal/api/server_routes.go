@@ -760,7 +760,7 @@ func (s *Server) handleGrokModels(c *gin.Context) {
 	} else {
 		infos := make([]*registry.ModelInfo, 0)
 		for _, info := range registry.GetGlobalRegistry().GetAvailableModelInfos() {
-			if info != nil && registry.UinafVisibleTo("xai", info.OwnedBy) {
+			if info != nil && registry.UinafVisibleTo("xai", info.OwnedBy) && handlers.UinafKeyAllowsModel(c, info.ID) {
 				infos = append(infos, info)
 			}
 		}

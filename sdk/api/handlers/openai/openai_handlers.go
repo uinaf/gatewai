@@ -66,6 +66,9 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	if _, ok := c.Request.URL.Query()["client_version"]; ok {
 		clientVersion := c.Query("client_version")
 		catalog := h.codexClientModelsResponse(clientVersion)
+		if entries, ok := catalog["models"].([]map[string]any); ok {
+			catalog["models"] = handlers.UinafFilterModels(c, entries, "slug")
+		}
 		h.ApplyDecisionsModelCapabilities(c, catalog, nil)
 		body, errMarshal := codexmodels.MarshalCompact(catalog)
 		if errMarshal != nil {
@@ -82,7 +85,7 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	}
 
 	// Get all available models
-	allModels := h.Models()
+	allModels := handlers.UinafFilterModels(c, h.Models(), "id")
 
 	// Filter to only include the 4 required fields: id, object, created, owned_by
 	filteredModels := make([]map[string]any, len(allModels))

@@ -519,7 +519,8 @@ func shouldExposeResponsesUpstreamError(errMsg *interfaces.ErrorMessage) bool {
 	}
 	if coreauth.IsTerminalAuthError(errMsg.Error) ||
 		coreauth.IsExplicitSchedulerRejection(errMsg.Error) ||
-		isResponsesWebsocketTOSViolationError(errMsg) {
+		isResponsesWebsocketTOSViolationError(errMsg) ||
+		handlers.IsUinafModelNotAllowed(errMsg.Error) {
 		return true
 	}
 	status := responsesWebsocketErrorStatus(errMsg)

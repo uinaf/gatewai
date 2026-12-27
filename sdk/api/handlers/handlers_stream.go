@@ -526,7 +526,10 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	if routeDecision.ExecutorPluginID != "" {
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+	providers, normalizedModel, errMsg := h.providersForExecution(uinafResolveAutoModel(ctx, modelName), originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+	if errMsg == nil {
+		providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
+	}
 	if errMsg != nil {
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		errChan <- errMsg

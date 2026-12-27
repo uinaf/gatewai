@@ -103,6 +103,10 @@ func (s *Service) Run(ctx context.Context) error {
 			includeBaseline: true,
 			auths:           s.coreManager.List(),
 		})
+		// The HTTP server starts before the file watcher delivers auths, so models
+		// are registered here; otherwise the first requests find no provider.
+		s.registerModelsForAuthBatch(ctx, s.coreManager.List())
+		s.coreManager.RefreshSchedulerAll()
 		interval := 15 * time.Minute
 		s.coreManager.StartAutoRefresh(ctx, interval)
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)

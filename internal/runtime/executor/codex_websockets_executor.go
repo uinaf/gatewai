@@ -145,7 +145,7 @@ func (e *CodexAutoExecutor) UpstreamDisconnectChan(sessionID string) <-chan erro
 }
 
 func codexShouldUseWebsockets(ctx context.Context, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options) bool {
-	if isCodexOpenAIImageRequest(opts) {
+	if isCodexOpenAIImageRequest(opts) || cliproxyexecutor.UinafHTTPUpstream(ctx) {
 		return false
 	}
 	if cliproxyexecutor.DownstreamWebsocket(ctx) {

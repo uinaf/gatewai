@@ -133,7 +133,9 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// legacy clients removed; no caches to refresh
 
-	s.ensureWebsocketGateway()
+	// No AI Studio relay: any client key could open /v1/ws, register as an
+	// aistudio credential, and receive other keys' requests. Without the gateway
+	// the route, its executor, and its auths never exist.
 	if homeEnabled {
 		s.registerAvailableExecutors(ctx, executorRegistrationOptions{
 			includeBaseline: true,

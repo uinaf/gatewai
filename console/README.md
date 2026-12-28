@@ -115,7 +115,9 @@ docker build -t gatewai-console:local .
 pnpm run smoke gatewai-console:local
 ```
 
-After building the console, exercise delivery against a local gateway binary:
+[Verify](../.github/workflows/verify.yml) reuses the gateway and console builds
+to test usage delivery. It skips this step when the diff contains only Markdown
+or files under `docs/`. To run it locally after building the console:
 
 ```bash
 go build -C .. -o console/test-output ./cmd/server

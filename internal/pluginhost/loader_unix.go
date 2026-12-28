@@ -128,6 +128,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi/v2/native"
@@ -483,6 +484,17 @@ func (b *limitedProbeBuffer) String() string {
 	return b.buf.String()
 }
 
+func finishProbeStderr(reader *os.File, done <-chan struct{}) {
+	// Wait can return with diagnostics still in the pipe. Bound the drain
+	// because a grandchild may keep the write end open indefinitely.
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+	}
+	_ = reader.Close()
+	<-done
+}
+
 func probePluginLibrary(sourcePath, loadPath string) error {
 	cacheKey := filepath.Base(loadPath)
 	if cached, ok := probedPluginShadows.Load(cacheKey); ok {
@@ -522,10 +534,7 @@ func probePluginLibrary(sourcePath, loadPath string) error {
 		_ = devNull.Close()
 	}()
 
-	// Use an explicit os.Pipe (*os.File) for Stderr so os/exec does not spawn
-	// its own uncancelable pipe-drain goroutine. Closing stderrReader as soon
-	// as cmd.Wait() returns ensures a grandchild process that inherited Stderr
-	// neither blocks Wait() nor writes unbounded data to disk.
+	// Own the pipe so cmd.Wait does not wait for inherited stderr to close.
 	stderrReader, stderrWriter, errPipe := os.Pipe()
 	if errPipe != nil {
 		return fmt.Errorf("dlopen %s: create preflight probe pipe: %w", sourcePath, errPipe)
@@ -553,8 +562,7 @@ func probePluginLibrary(sourcePath, loadPath string) error {
 		return fmt.Errorf("dlopen %s: preflight probe failed: %w", sourcePath, errStart)
 	}
 	errRun := cmd.Wait()
-	_ = stderrReader.Close()
-	<-stderrDone
+	finishProbeStderr(stderrReader, stderrDone)
 
 	statusBytes, _ := os.ReadFile(statusPath)
 	statusText := strings.TrimSpace(string(statusBytes))

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
@@ -674,6 +676,36 @@ func cleanupGrandchildPIDs(t *testing.T, pidFile, lockFile string, requireRecord
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func TestUnixPluginProbeDrainsPendingStderrAfterExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer, errPipe := os.Pipe()
+		if errPipe != nil {
+			t.Fatal(errPipe)
+		}
+		cmd := exec.Command("sh", "-c", "echo warning >&2; echo 'final diagnostic' >&2; exit 2")
+		cmd.Stderr = writer
+		errRun := cmd.Run()
+		_ = writer.Close()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 {
+			t.Fatalf("probe exit = %v, want exit status 2", errRun)
+		}
+
+		buf := newLimitedProbeBuffer(maxPluginProbeOutputBytes)
+		if _, errCopy := io.CopyN(buf, reader, int64(len("warning\n"))); errCopy != nil {
+			t.Fatal(errCopy)
+		}
+		// Resume the copier only once the post-exit cleanup is waiting for it.
+		done := make(chan struct{})
+		go finishProbeStderr(reader, done)
+		synctest.Wait()
+		_, errCopy := io.Copy(buf, reader)
+		close(done)
+		if got := buf.String(); errCopy != nil || got != "warning\nfinal diagnostic\n" {
+			t.Fatalf("stderr = %q, %v; want final diagnostic", got, errCopy)
+		}
+	})
 }
 
 func TestUnixPluginProbeDoesNotBlockOnInheritedStdioGrandchild(t *testing.T) {

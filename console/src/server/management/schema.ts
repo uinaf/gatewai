@@ -119,14 +119,22 @@ const PendingUsage = Schema.Struct({
 });
 export const UsageQueue = Schema.Union([PendingUsage, Schema.Array(Schema.Unknown)]);
 
-export const ApiKeys = Schema.Struct({ "api-keys": Schema.Array(Schema.String) });
+export const ApiKeys = Schema.Array(Schema.String);
 
 export const LatestVersion = Schema.Struct({ "latest-version": Schema.String });
 
 export const ProxyConfig = Schema.Struct({
-	"commercial-mode": Schema.optionalKey(Schema.Boolean),
-	"request-log": Schema.optionalKey(Schema.Boolean),
-	"api-keys": Schema.optionalKey(Schema.Array(Schema.String)),
+	server: Schema.optionalKey(
+		Schema.Struct({ "commercial-mode": Schema.optionalKey(Schema.Boolean) }),
+	),
+	observability: Schema.optionalKey(
+		Schema.Struct({
+			logs: Schema.optionalKey(
+				Schema.Struct({ "request-log": Schema.optionalKey(Schema.Boolean) }),
+			),
+		}),
+	),
+	access: Schema.optionalKey(Schema.Struct({ "api-keys": Schema.optionalKey(ApiKeys) })),
 });
 export type ProxyConfig = typeof ProxyConfig.Type;
 

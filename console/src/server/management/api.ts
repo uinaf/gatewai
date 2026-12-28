@@ -64,6 +64,7 @@ import {
 	UsageQueue,
 	UsageRecord,
 } from "#/server/management/schema";
+import { managementUrl } from "#/server/management/url";
 
 const ApiCallResponse = Schema.Struct({
 	status_code: Schema.Number,
@@ -85,7 +86,7 @@ export class ManagementError extends Schema.TaggedError<ManagementError>()("Mana
 }) {}
 
 const BaseUrl = Config.String("GATEWAI_MANAGEMENT_URL").pipe(
-	Config.withDefault("http://127.0.0.1:8317/v0/management"),
+	Config.withDefault("http://127.0.0.1:8317/v8/management"),
 );
 
 const RequestTimeout = Config.Duration("GATEWAI_MANAGEMENT_TIMEOUT").pipe(
@@ -119,7 +120,21 @@ const ManagementKey = KeySource.pipe(
 );
 
 const settings = Effect.all({
-	baseUrl: BaseUrl.pipe(Effect.mapError(notConfigured("management url is not configured"))),
+	baseUrl: BaseUrl.pipe(
+		Effect.mapError(notConfigured("management url is not configured")),
+		Effect.flatMap((value) => {
+			const url = managementUrl(value);
+			return url
+				? Effect.succeed(url)
+				: Effect.fail(
+						new ManagementError({
+							reason: "mismatch",
+							message: "GATEWAI_MANAGEMENT_URL must end in /v8/management",
+							cause: new TypeError("invalid management base URL"),
+						}),
+					);
+		}),
+	),
 	key: ManagementKey,
 	timeout: RequestTimeout.pipe(
 		Effect.mapError(notConfigured("management timeout is not a duration")),
@@ -239,13 +254,13 @@ export class ManagementApi extends Context.Service<
 			).pipe(Effect.catch(() => Effect.succeed("")));
 
 			const authFiles = read((client) =>
-				client.get("/auth-files").pipe(decodeWith(AuthFiles)),
+				client.get("/credentials").pipe(decodeWith(AuthFiles)),
 			).pipe(Effect.withSpan("ManagementApi.authFiles"));
 
 			const popUsage = Effect.fn("ManagementApi.popUsage")((count: number) =>
 				consume((client) =>
 					client
-						.get("/usage-queue", {
+						.get("/observability/usage/queue", {
 							urlParams: { count: String(count) },
 							headers: { "X-Gatewai-Delivery": "1" },
 						})
@@ -261,7 +276,7 @@ export class ManagementApi extends Context.Service<
 										acknowledge:
 											ids.length === 0
 												? Effect.void
-												: HttpClientRequest.post("/usage-queue/ack").pipe(
+												: HttpClientRequest.post("/observability/usage/queue/ack").pipe(
 														HttpClientRequest.bodyJsonUnsafe(ids),
 														client.execute,
 														decodeWith(Schema.Struct({ acknowledged: Schema.Literal(true) })),
@@ -289,7 +304,7 @@ export class ManagementApi extends Context.Service<
 
 			const resetQuota = Effect.fn("ManagementApi.resetQuota")((authIndex: string) =>
 				consume((client) =>
-					HttpClientRequest.post("/reset-quota").pipe(
+					HttpClientRequest.post("/routing/cooldown/reset").pipe(
 						HttpClientRequest.bodyJsonUnsafe({ auth_index: authIndex }),
 						client.execute,
 						decodeWith(ResetQuotaResponse),
@@ -299,7 +314,7 @@ export class ManagementApi extends Context.Service<
 
 			const setPriority = Effect.fn("ManagementApi.setPriority")((name: string, priority: number) =>
 				read((client) =>
-					HttpClientRequest.patch("/auth-files/fields").pipe(
+					HttpClientRequest.patch("/credentials/fields").pipe(
 						HttpClientRequest.bodyJsonUnsafe({ name, priority }),
 						client.execute,
 						decodeWith(PatchFieldsResponse),
@@ -360,7 +375,7 @@ export class ManagementApi extends Context.Service<
 						let pending = inflight.get(key);
 						if (!pending) {
 							const task = read((client) =>
-								HttpClientRequest.post("/api-call").pipe(
+								HttpClientRequest.post("/requests/api-call").pipe(
 									HttpClientRequest.bodyJsonUnsafe({
 										auth_index: authIndex,
 										method: "GET",
@@ -520,15 +535,10 @@ export class ManagementApi extends Context.Service<
 				authFiles,
 				pools,
 				popUsage,
-				apiKeys: read((client) =>
-					client.get("/api-keys").pipe(
-						decodeWith(ApiKeys),
-						Effect.map((body) => body["api-keys"]),
-					),
-				),
+				apiKeys: read((client) => client.get("/config/access/api-keys").pipe(decodeWith(ApiKeys))),
 				config: read((client) => client.get("/config").pipe(decodeWith(ProxyConfig))),
 				latestVersion: read((client) =>
-					client.get("/latest-version").pipe(
+					client.get("/server/latest-version").pipe(
 						decodeWith(LatestVersion),
 						Effect.map((body) => body["latest-version"]),
 					),

@@ -72,7 +72,7 @@ const harness = (
 		Layer.provide(
 			ConfigProvider.layer(
 				ConfigProvider.fromUnknown({
-					GATEWAI_MANAGEMENT_URL: "http://proxy.test/v0/management",
+					GATEWAI_MANAGEMENT_URL: "http://proxy.test/v8/management",
 					GATEWAI_MANAGEMENT_KEY: "test-key",
 					GATEWAI_MANAGEMENT_TIMEOUT: "50 millis",
 					...env,
@@ -174,7 +174,8 @@ const scriptedPools = (queues: {
 	const take = (queue: Reply[]) => queue.shift() ?? upstream(502);
 	return harness((request, url) => {
 		const body = bodyText(request);
-		if (url.toString().endsWith("/auth-files")) return take(authQ);
+		if (url.pathname === "/v8/management/credentials") return take(authQ);
+		if (url.pathname !== "/v8/management/requests/api-call") return { status: 404 };
 		if (body.includes("oauth/profile")) return take(profileQ);
 		if (body.includes("oauth/usage")) return take(claudeQ);
 		if (body.includes("wham/usage")) return take(codexQ);
@@ -190,9 +191,47 @@ test("a read retries a transient failure, with the bearer key on the prefixed ur
 	expect(seen).toHaveLength(2);
 	expect(seen[0]).toMatchObject({
 		method: "GET",
-		url: "http://proxy.test/v0/management/auth-files",
+		url: "http://proxy.test/v8/management/credentials",
 		authorization: "Bearer test-key",
 	});
+});
+
+test("a stale v0 base URL fails before sending credentials", async () => {
+	const { seen, layer } = scripted([{ status: 200, body: authFiles }], {
+		GATEWAI_MANAGEMENT_URL: "http://proxy.test/v0/management",
+	});
+	expect((await run(layer, (api) => api.authFiles))._tag).toBe("Failure");
+	expect(seen).toHaveLength(0);
+});
+
+test("v8 configuration, client keys, version and priority use their own wire formats", async () => {
+	const config = {
+		server: { "commercial-mode": true },
+		observability: { logs: { "request-log": false } },
+		access: { "api-keys": ["fixture"] },
+	};
+	const { seen, layer } = scripted([
+		{ status: 200, body: { ...config, management: { ignored: true } } },
+		{ status: 200, body: ["fixture"] },
+		{ status: 200, body: { "latest-version": "v8.test" } },
+		{ status: 200, body: { status: "ok" } },
+	]);
+	const exit = await run(layer, (api) =>
+		Effect.all([api.config, api.apiKeys, api.latestVersion, api.setPriority("example.json", 3)]),
+	);
+	expect(exit._tag === "Success" && exit.value).toEqual([
+		config,
+		["fixture"],
+		"v8.test",
+		undefined,
+	]);
+	expect(seen.map(({ method, url }) => `${method} ${new URL(url).pathname}`)).toEqual([
+		"GET /v8/management/config",
+		"GET /v8/management/config/access/api-keys",
+		"GET /v8/management/server/latest-version",
+		"PATCH /v8/management/credentials/fields",
+	]);
+	expect(seen[3]?.body).toBe('{"name":"example.json","priority":3}');
 });
 
 test("xai quota comes from grok billing through api-call; a failed read leaves no window", async () => {
@@ -345,7 +384,7 @@ test("provider usage reads are reused on the next pools poll", async () => {
 	);
 	expect(exit._tag).toBe("Success");
 	if (exit._tag !== "Success") return;
-	expect(seen.filter((s) => s.url.endsWith("/auth-files"))).toHaveLength(2);
+	expect(seen.filter((s) => s.url.endsWith("/credentials"))).toHaveLength(2);
 	expect(seen.filter((s) => s.body.includes("oauth/usage"))).toHaveLength(3);
 	expect(seen.filter((s) => s.body.includes("grok.com"))).toHaveLength(2);
 	expect(seen.filter((s) => s.body.includes("wham/usage"))).toHaveLength(2);
@@ -460,7 +499,7 @@ test("usage-queue pops once and never retries", async () => {
 	const exit = await run(layer, (api) => api.popUsage(50));
 	expect(exit._tag).toBe("Failure");
 	expect(seen).toHaveLength(1);
-	expect(seen[0]?.url).toBe("http://proxy.test/v0/management/usage-queue?count=50");
+	expect(seen[0]?.url).toBe("http://proxy.test/v8/management/observability/usage/queue?count=50");
 });
 
 test("faults map to the four fault reasons, and the key never appears in them", async () => {
@@ -495,10 +534,10 @@ test("reset cooldown posts the documented body", async () => {
 	expect(
 		seen.map((call) => [
 			call.method,
-			call.url.replace("http://proxy.test/v0/management", ""),
+			call.url.replace("http://proxy.test/v8/management", ""),
 			call.body,
 		]),
-	).toEqual([["POST", "/reset-quota", '{"auth_index":"abc"}']]);
+	).toEqual([["POST", "/routing/cooldown/reset", '{"auth_index":"abc"}']]);
 });
 
 test("a partial usage response times out without a second destructive read", async () => {

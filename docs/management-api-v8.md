@@ -2,9 +2,7 @@
 
 The base path is `/v8/management`. Configuration endpoints follow the structure in
 [config.example.yaml](../config.example.yaml); operational endpoints are grouped
-by function. For the console's `/v0/management` dependency, see the
-[compatibility note](../README.md#add-the-console) and the
-[v0 reference](https://help.router-for.me/management/api).
+by function. The [console](../console/README.md#run) uses this API exclusively.
 
 ## Access
 

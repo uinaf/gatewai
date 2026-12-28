@@ -35,10 +35,8 @@ Point OpenAI clients at `http://127.0.0.1:8317/v1` with a client key.
 Follow the [console setup](console/README.md#run). The console has no login
 of its own. Keep it on loopback unless an authenticated proxy protects it.
 
-This fork still serves the `/v0/management` routes the console uses.
-Upstream [plans to retire them](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.40/README.md)
-on January 1, 2027 at 00:00 UTC. Use the [v8 management API](docs/management-api-v8.md)
-for new integrations.
+The console requires the [v8 management API](docs/management-api-v8.md).
+Upgrade the gateway before switching the console and its management URL.
 
 ## CLIProxyAPI documentation
 

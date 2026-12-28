@@ -731,8 +731,17 @@ func (e *aiStudioDelayedErrorExecutor) ExecuteStream(ctx context.Context, auth *
 
 func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure(t *testing.T) {
 	malformedBody := `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":10,"thoughtsTokenCount":313,"totalTokenCount":443},"modelVersion":"gemini-4-argon"}`
-	for _, mode := range []string{"stream_end", "stream_end/cancel_first", "stream_end/error_first", "http_resp"} {
+	for _, mode := range []string{"stream_end", "stream_end/cancel_first", "stream_end/error_first", "grounding/cancel_first", "http_resp", "http_resp/grounding/cancel_first"} {
 		t.Run(mode, func(t *testing.T) {
+			cancelFirst := strings.HasSuffix(mode, "/cancel_first")
+			body := malformedBody
+			if strings.HasSuffix(mode, "grounding/cancel_first") {
+				doc := ojson.NewDocString(malformedBody)
+				if err := doc.SetRaw("candidates.0.groundingMetadata.groundingChunks", `[{"web":{"title":"source"}}]`); err != nil {
+					t.Fatal(err)
+				}
+				body = doc.String()
+			}
 			authID := "aistudio-cancel-" + mode
 			connected := make(chan struct{})
 			endStream := make(chan struct{})
@@ -765,14 +774,14 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 					clientDone <- errReadJSON
 					return
 				}
-				if mode == "http_resp" {
+				if strings.HasPrefix(mode, "http_resp") {
 					if errWriteJSON := conn.WriteJSON(wsrelay.Message{
 						ID:   msg.ID,
 						Type: wsrelay.MessageTypeHTTPResp,
 						Payload: map[string]any{
 							"status":  float64(http.StatusOK),
 							"headers": map[string]any{"Content-Type": "application/json"},
-							"body":    malformedBody,
+							"body":    body,
 						},
 					}); errWriteJSON != nil {
 						clientDone <- errWriteJSON
@@ -784,7 +793,7 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 				for _, response := range []wsrelay.Message{
 					{ID: msg.ID, Type: wsrelay.MessageTypeStreamStart, Payload: map[string]any{"status": 200}},
 					{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"planning\"}]}}],\"modelVersion\":\"gemini-4-argon\"}\n\n"}},
-					{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: " + malformedBody + "\n\n"}},
+					{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: " + body + "\n\n"}},
 				} {
 					if errWriteJSON := conn.WriteJSON(response); errWriteJSON != nil {
 						clientDone <- errWriteJSON
@@ -817,7 +826,7 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			releaseError := sync.OnceFunc(func() { close(release) })
 			defer releaseError()
 			delivered := make(chan error, 1)
-			if mode == "stream_end/cancel_first" {
+			if cancelFirst {
 				manager.RegisterExecutor(&aiStudioDelayedErrorExecutor{exec, release, delivered})
 			} else {
 				manager.RegisterExecutor(exec)
@@ -863,10 +872,10 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			if mode != "http_resp" && !sawEvent {
 				t.Fatal("missing translated error event")
 			}
-			if mode == "stream_end/cancel_first" && sawError || mode == "stream_end/error_first" && !sawError {
+			if cancelFirst && sawError || mode == "stream_end/error_first" && !sawError {
 				t.Fatalf("unexpected delivery order: event=%v structured error=%v", sawEvent, sawError)
 			}
-			if mode == "stream_end/cancel_first" {
+			if cancelFirst {
 				releaseError()
 				select {
 				case err := <-delivered:

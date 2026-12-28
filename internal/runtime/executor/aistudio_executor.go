@@ -32,7 +32,7 @@ type AIStudioExecutor struct {
 	cfg      *config.Config
 }
 
-// The Claude error event has already been emitted. Keep its terminal cause
+// The Claude translator produced an error event. Keep its terminal cause
 // distinguishable from other zero-output 502s even if the client disconnects.
 type aiStudioMalformedFunctionCall struct{ statusErr }
 
@@ -455,24 +455,32 @@ func (e *AIStudioExecutor) consumeStream(
 		helps.InitializeApplyPatchStream(ctx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, &param)
 		metadataLogged := false
 		zeroOutputGuard := helps.NewGeminiZeroOutputStreamGuard(false, responseFormat)
-		failZeroOutput := func(action helps.GeminiZeroOutputStreamAction, finishReason string) bool {
-			failure := newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
-			streamErr = failure
-			if action == helps.GeminiZeroOutputEmitErrorThenFail {
-				streamErr = aiStudioMalformedFunctionCall{failure}
+		failZeroOutput := func(finishReason string) bool {
+			// Preserve the marked error captured from the translated event.
+			if _, marked := streamErr.(aiStudioMalformedFunctionCall); !marked {
+				streamErr = newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
 			}
 			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 			_ = helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out)
 			return false
 		}
 		translateCtx := context.WithValue(ctx, "alt", opts.Alt)
+		captureClaudeError := func(frame []byte, lines [][]byte) {
+			helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
+				// Grounding chunks count as visible to the zero-output guard,
+				// but Claude can still emit an error for a textless candidate.
+				reason := ojson.GetBytesNoCopy(helps.JSONPayload(frame), "candidates.0.finishReason").String()
+				if strings.EqualFold(strings.TrimSpace(reason), "MALFORMED_FUNCTION_CALL") {
+					return aiStudioMalformedFunctionCall{newGeminiZeroOutputStatusErr(msg)}
+				}
+				return newGeminiTranslatedClaudeErrorStatusErr(msg)
+			})
+		}
 		emitRelayFrame := func(frame []byte) bool {
 			filtered := helps.FilterSSEUsageMetadata(frame)
 			lines := helps.TranslateStreamWithClaudeInputTokens(translateCtx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, filtered, &param, claudeInputTokens)
 			helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
-			helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
-				return newGeminiTranslatedClaudeErrorStatusErr(msg)
-			})
+			captureClaudeError(frame, lines)
 			if replayAccumulator != nil && replayAccumulator.terminal && !replayCommitted && antigravityStreamChunksHaveTerminalCommitEvent(lines) {
 				commitReplay()
 			}
@@ -505,7 +513,7 @@ func (e *AIStudioExecutor) consumeStream(
 					case helps.GeminiZeroOutputContinue:
 						continue
 					case helps.GeminiZeroOutputFailNow:
-						return failZeroOutput(action, finishReason)
+						return failZeroOutput(finishReason)
 					case helps.GeminiZeroOutputEmitErrorThenFail:
 						errFrame := zeroOutputGuard.AbnormalFrame()
 						if len(errFrame) == 0 {
@@ -514,7 +522,7 @@ func (e *AIStudioExecutor) consumeStream(
 						if !emitRelayFrame(errFrame) {
 							return false
 						}
-						return failZeroOutput(action, finishReason)
+						return failZeroOutput(finishReason)
 					default:
 						for _, shell := range shells {
 							if !emitRelayFrame(shell) {
@@ -536,7 +544,7 @@ func (e *AIStudioExecutor) consumeStream(
 			shells, action, finishReason := zeroOutputGuard.Finalize()
 			switch action {
 			case helps.GeminiZeroOutputFailNow:
-				failZeroOutput(action, finishReason)
+				failZeroOutput(finishReason)
 				return
 			case helps.GeminiZeroOutputEmitErrorThenFail:
 				errFrame := zeroOutputGuard.AbnormalFrame()
@@ -546,7 +554,7 @@ func (e *AIStudioExecutor) consumeStream(
 				if !emitRelayFrame(errFrame) {
 					return
 				}
-				failZeroOutput(action, finishReason)
+				failZeroOutput(finishReason)
 				return
 			default:
 				for _, shell := range shells {
@@ -667,7 +675,7 @@ func (e *AIStudioExecutor) consumeStream(
 				}
 				switch action {
 				case helps.GeminiZeroOutputFailNow:
-					return failZeroOutput(action, finishReason)
+					return failZeroOutput(finishReason)
 				case helps.GeminiZeroOutputEmitErrorThenFail:
 					errFrame := zeroOutputGuard.AbnormalFrame()
 					if len(errFrame) == 0 {
@@ -676,7 +684,7 @@ func (e *AIStudioExecutor) consumeStream(
 					if !emitRelayFrame(errFrame) {
 						return false
 					}
-					return failZeroOutput(action, finishReason)
+					return failZeroOutput(finishReason)
 				default:
 					for _, shell := range shells {
 						if !emitRelayFrame(shell) {
@@ -692,9 +700,7 @@ func (e *AIStudioExecutor) consumeStream(
 				}
 				lines := helps.TranslateStreamWithClaudeInputTokens(translateCtx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, event.Payload, &param, claudeInputTokens)
 				helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
-				helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
-					return newGeminiTranslatedClaudeErrorStatusErr(msg)
-				})
+				captureClaudeError(event.Payload, lines)
 				commitReplay()
 				for i := range lines {
 					select {
@@ -738,7 +744,7 @@ func (e *AIStudioExecutor) consumeStream(
 			shells, action, finishReason := zeroOutputGuard.Finalize()
 			switch action {
 			case helps.GeminiZeroOutputFailNow:
-				failZeroOutput(action, finishReason)
+				failZeroOutput(finishReason)
 				return
 			case helps.GeminiZeroOutputEmitErrorThenFail:
 				errFrame := zeroOutputGuard.AbnormalFrame()
@@ -748,7 +754,7 @@ func (e *AIStudioExecutor) consumeStream(
 				if !emitRelayFrame(errFrame) {
 					return
 				}
-				failZeroOutput(action, finishReason)
+				failZeroOutput(finishReason)
 				return
 			default:
 				for _, shell := range shells {

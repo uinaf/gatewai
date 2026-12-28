@@ -25,6 +25,44 @@ func testQueue(t *testing.T, path string) *deliveryQueue {
 	return q
 }
 
+type commitObserver struct {
+	bolt.Logger
+	beforeCommit func()
+}
+
+func (o *commitObserver) Debugf(format string, args ...any) {
+	if format == "Committing transaction %d" && o.beforeCommit != nil {
+		o.beforeCommit()
+	}
+}
+
+func TestLossVisibleDuringCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.db")
+	t.Run("publish", func(t *testing.T) {
+		q := testQueue(t, path)
+		// Bolt logs before writing the transaction, while readers still see
+		// the previous snapshot. An oversized publish writes only the loss.
+		observer := &commitObserver{Logger: new(bolt.DB).Logger()}
+		db, err := bolt.Open(path, 0600, &bolt.Options{Logger: observer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.db = db
+		var during *QueueStatus
+		observer.beforeCommit = func() { during = q.Read(1).Queue }
+		q.publish(requestDetail{}, usage.TokenBreakdown{}, "test", strings.Repeat("x", 17000), "", "", "")
+		if during == nil || during.Lost != 1 {
+			t.Errorf("during commit: %+v, want one loss", during)
+		}
+		if after := q.Read(1).Queue; after.Lost != 1 {
+			t.Errorf("after commit: %+v, want one loss", after)
+		}
+	})
+	if reopened := testQueue(t, path).Read(1).Queue; reopened.Lost != 1 {
+		t.Errorf("after restart: %+v, want one loss", reopened)
+	}
+}
+
 func TestSaturatedQueueSurvivesRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.db")
 	var first uuid.UUID
@@ -78,6 +116,36 @@ func TestSaturatedQueueSurvivesRestart(t *testing.T) {
 	q.publish(requestDetail{}, usage.TokenBreakdown{}, "test", "test", "", "", "")
 	if status := q.Read(1).Queue; status.Depth != 100000 || status.Lost != 2 {
 		t.Fatalf("refill: %+v", status)
+	}
+}
+
+func TestLossFlushRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.db")
+	t.Run("seed", func(t *testing.T) {
+		q := testQueue(t, path)
+		q.publish(requestDetail{}, usage.TokenBreakdown{}, "test", strings.Repeat("x", 17000), "", "", "")
+	})
+	t.Run("recover", func(t *testing.T) {
+		q := testQueue(t, filepath.Join(t.TempDir(), "absent", "usage.db"))
+		q.publish(requestDetail{}, usage.TokenBreakdown{}, "test", "test", "", "", "")
+		db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = q.flushLosses(db)
+		if closeErr := db.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err == nil {
+			t.Fatal("expected read-only flush to fail")
+		}
+		q.path = path
+		if status := q.Read(1).Queue; status == nil || status.Lost != 2 {
+			t.Fatalf("after recovery: %+v, want two losses", status)
+		}
+	})
+	if status := testQueue(t, path).Read(1).Queue; status == nil || status.Lost != 2 {
+		t.Fatalf("after restart: %+v, want two losses", status)
 	}
 }
 

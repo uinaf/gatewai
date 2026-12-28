@@ -27,11 +27,12 @@ func init() {
 }
 
 type deliveryQueue struct {
-	path      string
-	mu        sync.Mutex
-	db        *bolt.DB
-	failedAt  atomic.Int64
-	unflushed atomic.Uint64
+	path     string
+	mu       sync.Mutex
+	db       *bolt.DB
+	failedAt atomic.Int64
+	lost     atomic.Uint64
+	dirty    atomic.Bool
 }
 
 func openQueue(path string) *deliveryQueue {
@@ -47,6 +48,16 @@ func (q *deliveryQueue) database() (*bolt.DB, error) {
 	if q.db == nil {
 		db, err := bolt.Open(q.path, 0600, &bolt.Options{Timeout: 100 * time.Millisecond})
 		if err != nil {
+			return nil, err
+		}
+		// Include losses recorded while the database was unavailable.
+		if err := db.View(func(tx *bolt.Tx) error {
+			if b := tx.Bucket(losses); b != nil {
+				q.lost.Add(b.Sequence())
+			}
+			return nil
+		}); err != nil {
+			_ = db.Close()
 			return nil, err
 		}
 		q.db = db
@@ -65,22 +76,28 @@ var pending = []byte("pending")
 var losses = []byte("losses")
 
 // A failed read or acknowledgement leaves the event replayable. Only a failed
-// publish loses a record. Keep the count in memory until the DB accepts it.
+// publish loses a record. Readers must see it even while Bolt is committing.
+func (q *deliveryQueue) recordLoss() {
+	q.lost.Add(1)
+	q.dirty.Store(true)
+	q.failed()
+}
+
 func (q *deliveryQueue) flushLosses(db *bolt.DB) error {
-	if q.unflushed.Load() == 0 {
+	if !q.dirty.Load() || !q.dirty.Swap(false) {
 		return nil
 	}
-	var n uint64
 	err := db.Update(func(tx *bolt.Tx) error {
-		n = q.unflushed.Swap(0)
 		b, err := tx.CreateBucketIfNotExists(losses)
 		if err != nil {
 			return err
 		}
-		return b.SetSequence(b.Sequence() + n)
+		// Sample inside the single-writer transaction so concurrent flushes
+		// cannot overwrite a newer total with an older one.
+		return b.SetSequence(q.lost.Load())
 	})
 	if err != nil {
-		q.unflushed.Add(n)
+		q.dirty.Store(true)
 	}
 	return err
 }
@@ -93,15 +110,13 @@ func (q *deliveryQueue) publish(detail requestDetail, tokens coreusage.TokenBrea
 	}()
 	db, err := q.database()
 	if err != nil {
-		q.failed()
-		q.unflushed.Add(1)
+		q.recordLoss()
 		return
 	}
 	stored := false
 	defer func() {
 		if !stored {
-			q.unflushed.Add(1)
-			q.failed()
+			q.recordLoss()
 		}
 		_ = q.flushLosses(db)
 	}()
@@ -164,10 +179,7 @@ func (q *deliveryQueue) Read(count int) Batch {
 			q.failed()
 		}
 		err = db.View(func(tx *bolt.Tx) error {
-			batch.Queue = &QueueStatus{Lost: q.unflushed.Load()}
-			if l := tx.Bucket(losses); l != nil {
-				batch.Queue.Lost += l.Sequence()
-			}
+			batch.Queue = &QueueStatus{Lost: q.lost.Load()}
 			b := tx.Bucket(pending)
 			if b == nil {
 				return nil

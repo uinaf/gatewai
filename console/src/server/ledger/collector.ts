@@ -47,9 +47,9 @@ const collectBatch = Effect.gen(function* () {
 		.popUsage(BATCH)
 		.pipe(
 			Effect.tapError((error) =>
-				error.blockedQueue === undefined
+				error.blockedBatch === undefined
 					? Effect.void
-					: recordQueue(error.blockedQueue, true, true),
+					: recordQueue(error.blockedBatch.queue, true, error.blockedBatch.storageError),
 			),
 		);
 	const receivedAt = now();

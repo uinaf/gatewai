@@ -19,7 +19,7 @@ const delivery = (index: number) => ({
 	timestamp: "2026-09-16T15:10:00Z",
 });
 
-const fixture = (count: number) => {
+const fixture = (count: number, storageError = false) => {
 	const pending = Array.from({ length: count }, (_, i) => delivery(i));
 	const acks: number[] = [];
 	const client = HttpClient.make((request) => {
@@ -28,7 +28,7 @@ const fixture = (count: number) => {
 		if (request.method === "GET")
 			return reply({
 				records: pending.slice(0, 500),
-				storage_error: false,
+				storage_error: storageError,
 				queue: {
 					depth: pending.length,
 					oldest_at: pending[0]?.timestamp ?? null,
@@ -79,22 +79,26 @@ test("a rejected SQLite transaction keeps every delivery for the next poll", asy
 	}).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-test("a malformed timestamp blocks the batch and preserves its backlog", async () => {
-	const { layer, pending, acks } = fixture(2);
-	pending[1]!.timestamp = "invalid";
-	await Effect.gen(function* () {
-		expect((yield* Effect.exit(popOnce))._tag).toBe("Failure");
-		expect(acks).toEqual([]);
-		expect(yield* readCollectorState).toMatchObject({
-			blocked: true,
-			queue: { depth: 2, lost: 3 },
-		});
-		pending[1]!.timestamp = delivery(1).timestamp;
-		yield* popOnce;
-		expect((yield* readCollectorState).blocked).toBe(false);
-		expect(acks).toEqual([2]);
-	}).pipe(Effect.provide(layer), Effect.runPromise);
-});
+test.each([false, true])(
+	"a malformed timestamp blocks delivery and preserves storage_error=%s",
+	async (storageError) => {
+		const { layer, pending, acks } = fixture(2, storageError);
+		pending[1]!.timestamp = "invalid";
+		await Effect.gen(function* () {
+			expect((yield* Effect.exit(popOnce))._tag).toBe("Failure");
+			expect(acks).toEqual([]);
+			expect(yield* readCollectorState).toMatchObject({
+				blocked: true,
+				storageError,
+				queue: { depth: 2, lost: 3 },
+			});
+			pending[1]!.timestamp = delivery(1).timestamp;
+			yield* popOnce;
+			expect((yield* readCollectorState).blocked).toBe(false);
+			expect(acks).toEqual([2]);
+		}).pipe(Effect.provide(layer), Effect.runPromise);
+	},
+);
 
 test("normal delivery and a backlog produce one receipt per request", async () => {
 	for (const count of [1, 10_000]) {

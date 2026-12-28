@@ -85,7 +85,12 @@ export class ManagementError extends Schema.TaggedError<ManagementError>()("Mana
 	reason: Schema.Literals(["unreachable", "unauthorized", "status", "mismatch"]),
 	message: Schema.String,
 	cause: Schema.Defect(),
-	blockedQueue: Schema.optionalKey(Schema.NullOr(QueueStatus)),
+	blockedBatch: Schema.optionalKey(
+		Schema.Struct({
+			queue: Schema.NullOr(QueueStatus),
+			storageError: Schema.Boolean,
+		}),
+	),
 }) {}
 
 const BaseUrl = Config.String("GATEWAI_MANAGEMENT_URL").pipe(
@@ -287,7 +292,7 @@ export class ManagementApi extends Context.Service<
 												reason: "mismatch",
 												message: "usage batch blocked: invalid records retained on gateway",
 												cause: null,
-												blockedQueue: queue,
+												blockedBatch: { queue, storageError: records.storage_error },
 											}),
 										);
 									return Effect.succeed({

@@ -20,6 +20,8 @@ import {
 	writeCollectorState,
 } from "#/server/ledger/store";
 import { type Credential, poolsOf } from "#/server/management/credential";
+import { withClaudeUsage, type ClaudeUsage } from "#/server/management/claude";
+import { readExternalCredentials, withExternalCredentials } from "#/server/management/external";
 import authFiles from "#/server/management/fixtures/auth-files.json";
 import usageQueue from "#/server/management/fixtures/usage-queue.json";
 import { AuthFiles, UsageRecord } from "#/server/management/schema";
@@ -35,6 +37,7 @@ const withWeekly = (credential: Credential, usedPercent: number): Credential => 
 	...credential,
 	quota: {
 		...credential.quota,
+		observedAt: "2026-09-16T00:00:00Z",
 		windows: credential.quota.windows.map((w) =>
 			w.label === "weekly" ? { ...w, usedPercent } : w,
 		),
@@ -88,6 +91,7 @@ test("a reading whose window already reset holds the state instead of flapping",
 						...codex,
 						quota: {
 							...codex.quota,
+							observedAt: "2026-09-25T07:01:30Z",
 							windows: codex.quota.windows.map((w) =>
 								w.label === "weekly" ? { ...w, usedPercent: used, resetsAt } : w,
 							),
@@ -453,14 +457,19 @@ test("unknown quota never sends a healthy heartbeat, even alongside a healthy ac
 		quota: { ...codex.quota, windows: [] },
 	};
 	await Effect.gen(function* () {
+		yield* writeCollectorState({ last_pop_at: hour(0) });
 		yield* runAlerts(null, hour(0));
+		yield* writeCollectorState({ last_pop_at: hour(1) });
 		yield* runAlerts({ observedAt: hour(1), credentials: [healthy, missing] }, hour(1));
 		expect(
 			(yield* readStates).find((s) => s.credential === "other" && s.rule_id === rule.id)?.reading
 				._tag,
 		).toBe("Pending");
+		yield* writeCollectorState({ last_pop_at: hour(2) });
 		yield* runAlerts({ observedAt: hour(2), credentials: [reading(2, 10, 2)] }, hour(2));
+		yield* writeCollectorState({ last_pop_at: hour(3) });
 		yield* runAlerts({ observedAt: hour(3), credentials: [reading(3, 10)] }, hour(3));
+		yield* writeCollectorState({ last_pop_at: hour(4) });
 		yield* runAlerts(null, hour(4));
 		expect(
 			(yield* readStates).find((s) => s.rule_id === rule.id && s.credential === codex.name)?.reading
@@ -498,6 +507,7 @@ test("invalid entries preserve incidents and expose only positions while indepen
 				],
 			}),
 		);
+		yield* writeCollectorState({ last_pop_at: hour(1) });
 		yield* runAlerts({ observedAt: hour(1), credentials: [] }, hour(1));
 		const view = yield* alertsView(1, null);
 		expect(view.error).toContain("1, 2, 3");
@@ -552,7 +562,7 @@ test("a reported storage gap fires once even without pools and resolves on recov
 		yield* writeCollectorState({ usage_storage_error: 1 });
 		const first = yield* runAlerts(null, "2026-09-16T00:00:00Z");
 		const repeated = yield* runAlerts(null, "2026-09-16T00:01:00Z");
-		yield* writeCollectorState({ usage_storage_error: null });
+		yield* writeCollectorState({ usage_storage_error: null, last_pop_at: "2026-09-16T00:16:00Z" });
 		const recovered = yield* runAlerts(null, "2026-09-16T00:16:00Z");
 		return [first.fired, repeated.fired, recovered.cleared];
 	}).pipe(Effect.provide(env), Effect.runPromise);
@@ -726,6 +736,191 @@ const reading = (h: number, usedPercent: number, reset = 24): Credential => ({
 		observedAt: hour(h),
 		windows: [{ label: "weekly", usedPercent, resetsAt: hour(reset), status: "allowed" }],
 	},
+});
+
+test("incomplete external reads preserve incidents until a complete inventory confirms removal", async () => {
+	const dir = tempDir("gatewai-external-");
+	const file = join(dir, "external.json");
+	const heartbeat = "https://hb.test/external";
+	const { env, posts } = testEnv({
+		rules: [
+			{ ...rule, heartbeat },
+			{ id: "all", kind: "unhealthy", heartbeat: "https://hb.test/all" },
+			{
+				id: "local",
+				kind: "unhealthy",
+				scope: `credential:${codex.name}`,
+				heartbeat: "https://hb.test/local",
+			},
+		],
+	});
+	const now = hour(1);
+	const local = reading(1, 10);
+	const run = (path = dir) =>
+		runAlerts(
+			withExternalCredentials(
+				{ observedAt: now, credentials: [local] },
+				readExternalCredentials(path, Date.parse(now)),
+			),
+			now,
+		);
+	await Effect.gen(function* () {
+		writeFileSync(
+			file,
+			JSON.stringify({
+				observedAt: now,
+				credentials: [
+					{
+						...local,
+						name: "extra",
+						label: "extra",
+						authIndex: "extra",
+						windows: reading(1, 95).quota.windows,
+					},
+				],
+			}),
+		);
+		expect((yield* run()).fired).toBe(1);
+		for (const bad of ["{", "{}", JSON.stringify({ observedAt: "bad", credentials: [] }), null]) {
+			if (bad !== null) writeFileSync(file, bad);
+			posts.length = 0;
+			expect((yield* run(bad === null ? join(dir, "absent") : dir)).cleared).toBe(0);
+			expect(posts.map((p) => p.url)).toEqual([`${heartbeat}/fail`, "https://hb.test/local"]);
+			expect((yield* listIncidents(1, 10)).rows[0]?.ended_at).toBeNull();
+		}
+		unlinkSync(file);
+		expect((yield* run()).cleared).toBe(1);
+		expect(posts.map((p) => p.url)).toContain(heartbeat);
+	}).pipe(Effect.provide(env), Effect.runPromise);
+});
+
+test("missing Claude grants hold expiry until a fresh grant list confirms none remain", async () => {
+	const heartbeat = "https://hb.test/reset";
+	const { env, posts } = testEnv({
+		rules: [{ id: "expiry", kind: "reset-expiry", leadMinutes: 60, heartbeat }],
+	});
+	const account = { ...reading(1, 10), provider: "claude" };
+	const run = (value?: ClaudeUsage, observedAt = hour(1)) =>
+		runAlerts(
+			withClaudeUsage(
+				{ observedAt: hour(1), credentials: [account] },
+				new Map([[account.authIndex, value && { value, observedAt }]]),
+			),
+			hour(1),
+		);
+	const grants = (entries: unknown[]) => ({ cedar_ember: { eligible: true, grants: entries } });
+	await Effect.gen(function* () {
+		yield* run();
+		expect(posts).toHaveLength(0);
+		expect(
+			(yield* run(grants([{ resets_total: 1, resets_left: 1, ends_at: hour(2) }]))).fired,
+		).toBe(1);
+		for (const value of [undefined, {}, grants([{}]), { cedar_ember: { eligible: true } }]) {
+			expect((yield* run(value)).cleared).toBe(0);
+		}
+		expect((yield* run(grants([]), hour(0))).cleared).toBe(0);
+		expect(posts.every((p) => p.url.endsWith("/fail"))).toBe(true);
+		expect((yield* run(grants([]))).cleared).toBe(1);
+		expect(posts.at(-1)?.url).toBe(heartbeat);
+		posts.length = 0;
+		yield* run({ cedar_ember: { eligible: false } });
+		expect(posts.map((p) => p.url)).toEqual([heartbeat]);
+	}).pipe(Effect.provide(env), Effect.runPromise);
+});
+
+test("stale cached quota cannot fire, recover or report healthy", async () => {
+	const heartbeat = "https://hb.test/remaining";
+	const { env, posts } = testEnv({ rules: [{ ...rule, heartbeat }] });
+	const run = (h: number, used: number) =>
+		runAlerts({ observedAt: hour(1), credentials: [reading(h, used)] }, hour(1));
+	await Effect.gen(function* () {
+		expect((yield* run(0, 95)).fired).toBe(0);
+		yield* run(2, 10);
+		expect(posts).toHaveLength(0);
+		expect((yield* run(1, 95)).fired).toBe(1);
+		expect((yield* run(0, 10)).cleared).toBe(0);
+		expect(posts.at(-1)?.url).toBe(`${heartbeat}/fail`);
+		expect((yield* run(1, 10)).cleared).toBe(1);
+	}).pipe(Effect.provide(env), Effect.runPromise);
+});
+
+test("a fresh header for another window cannot refresh cached weekly quota", () => {
+	const [account] = poolsOf(
+		Schema.decodeUnknownSync(AuthFiles)({
+			files: [
+				{
+					...authFiles.files.find((file) => file.name === codex.name),
+					quota: {
+						observed_at: hour(0),
+						signals: {
+							"X-Codex-Primary-Used-Percent": "98",
+							"X-Codex-Primary-Window-Minutes": "10080",
+						},
+					},
+					model_quotas: {
+						other: {
+							observed_at: hour(1),
+							signals: {
+								"X-Codex-Primary-Used-Percent": "20",
+								"X-Codex-Primary-Window-Minutes": "300",
+							},
+						},
+					},
+				},
+			],
+		}),
+	).credentials;
+	const results = evaluate(
+		[rule, { ...rule, id: "session", window: "5-hour" }],
+		{
+			credentials: [account],
+			now: hour(1),
+			lastPopAt: null,
+			startedAt: null,
+		},
+		() => false,
+	);
+	expect(results.map((r) => r.condition.reading._tag)).toEqual(["Pending", "Remaining"]);
+});
+
+test("failed collection cannot certify healthy storage even when another error is newer", async () => {
+	const heartbeat = "https://hb.test/storage";
+	const { env, posts } = testEnv({ rules: [{ id: "storage", kind: "usage-storage", heartbeat }] });
+	await Effect.gen(function* () {
+		yield* runAlerts(null, hour(1));
+		yield* writeCollectorState({ last_pop_at: hour(0) });
+		yield* runAlerts(null, hour(1));
+		yield* writeCollectorState({ last_pop_at: hour(1), usage_blocked: 1 });
+		yield* runAlerts(null, hour(1));
+		yield* writeCollectorState({
+			usage_blocked: null,
+			"error:pop": "failed",
+			"error:snapshot": "failed",
+			"error_at:snapshot": hour(1),
+		});
+		yield* runAlerts(null, hour(1));
+		expect(posts).toHaveLength(0);
+		yield* writeCollectorState({ usage_storage_error: 1 });
+		expect((yield* runAlerts(null, hour(1))).fired).toBe(1);
+		yield* writeCollectorState({ usage_storage_error: null, last_pop_at: hour(1) });
+		expect((yield* runAlerts(null, hour(1))).cleared).toBe(0);
+		expect(posts.at(-1)?.url).toBe(`${heartbeat}/fail`);
+		yield* writeCollectorState({ "error:pop": null });
+		expect((yield* runAlerts(null, hour(1))).cleared).toBe(1);
+		expect(posts.at(-1)?.url).toBe(heartbeat);
+	}).pipe(Effect.provide(env), Effect.runPromise);
+});
+
+test("oversized failure windows leave valid rules running", async () => {
+	const { env } = testEnv({
+		rules: [{ id: "huge", kind: "failures", minutes: 1e12, rateAbove: 10 }, rule],
+	});
+	await Effect.gen(function* () {
+		expect(
+			(yield* runAlerts({ observedAt: hour(1), credentials: [reading(1, 95)] }, hour(1))).fired,
+		).toBe(1);
+		expect((yield* AlertRules).error).toContain("positions 1");
+	}).pipe(Effect.provide(env), Effect.runPromise);
 });
 
 test("a forecast needs fresh confident evidence within the lead time and strictly before reset", () => {

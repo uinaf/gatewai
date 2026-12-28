@@ -56,7 +56,8 @@ test("reads valid snapshots, skips broken and hidden files, and marks stale snap
 		writeFileSync(join(dir, "broken.json"), "{not json");
 		mkdirSync(join(dir, "nested"));
 
-		const fresh = readExternalCredentials(dir, now);
+		const { credentials: fresh, complete } = readExternalCredentials(dir, now);
+		expect(complete).toBe(false);
 		expect(fresh).toHaveLength(1);
 		expect(fresh[0]?.provider).toBe("ollama");
 		expect(fresh[0]?.status).toBe("active");
@@ -65,7 +66,10 @@ test("reads valid snapshots, skips broken and hidden files, and marks stale snap
 			["weekly", 53],
 		]);
 
-		const stale = readExternalCredentials(dir, now + EXTERNAL_QUOTAS_STALE_MS + 1000);
+		const { credentials: stale } = readExternalCredentials(
+			dir,
+			now + EXTERNAL_QUOTAS_STALE_MS + 1000,
+		);
 		expect(stale[0]?.status).toBe("error");
 		expect(stale[0]?.statusMessage).toBe("external quota snapshot is stale.");
 		expect(stale[0]?.quota.windows).toEqual([]);
@@ -107,9 +111,9 @@ test("merges external credentials without overriding gateway-managed authIndex e
 		label: "b@gmail.com",
 	};
 	const pools: Pools = { observedAt: "2026-12-05T08:45:00Z", credentials: [managed] };
-	const merged = withExternalCredentials(pools, [
-		{ ...extra, authIndex: managed.authIndex },
-		extra,
-	]);
+	const merged = withExternalCredentials(pools, {
+		complete: true,
+		credentials: [{ ...extra, authIndex: managed.authIndex }, extra],
+	});
 	expect(merged.credentials.map((c) => c.name)).toEqual(["claude-a.json", "ollama-b"]);
 });

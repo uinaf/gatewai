@@ -31,6 +31,7 @@ export interface Credential {
 }
 
 export interface Pools {
+	readonly externalIncomplete?: boolean;
 	readonly observedAt: string | null;
 	readonly credentials: ReadonlyArray<Credential>;
 }

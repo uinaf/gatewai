@@ -1,4 +1,5 @@
 import { stamp } from "#/domain/time";
+import { QUOTA_STALE_MS } from "#/domain/windows";
 import type { Rule } from "#/server/alerts/rules";
 import type { QuotaAnalysis } from "#/domain/analysis";
 import type { Reading } from "#/domain/views";
@@ -38,9 +39,9 @@ const DEFAULT_MIN_REQUESTS = 10;
 
 type SmartRule = Extract<Rule, { kind: "exhaustion" | "unused" }>;
 
-const fresh = (at: string | null, now: number) => {
+const fresh = (at: string | null, now: number, maxAge = QUOTA_GAP_MS) => {
 	const age = now - Date.parse(at ?? "");
-	return age >= 0 && age <= QUOTA_GAP_MS;
+	return age >= 0 && age <= maxAge;
 };
 
 const smartCondition = (
@@ -140,7 +141,7 @@ const smartCondition = (
 };
 
 export interface Observation {
-	readonly storageError?: boolean;
+	readonly storageError?: boolean | null;
 	readonly analysis?: ReadonlyMap<string, QuotaAnalysis>;
 	readonly previousReset?: (ruleId: string, subject: string) => string | null;
 	readonly credentials: ReadonlyArray<Credential>;
@@ -165,20 +166,23 @@ export const evaluate = (
 	const subjects = subjectsOf(observation.credentials);
 	return rules.flatMap((rule) => {
 		if (rule.kind === "usage-storage") {
+			const pending = observation.storageError == null;
 			return [
 				{
 					condition: {
 						ruleId: rule.id,
 						subject: "collector",
 						what: "gateway usage storage failed",
-						detail: observation.storageError
-							? "The gateway reported a storage failure in the last 15 minutes."
-							: "no storage failures",
-						reading: { _tag: "Text" },
+						detail: pending
+							? "awaiting a successful usage read"
+							: observation.storageError
+								? "The gateway reported a storage failure in the last 15 minutes."
+								: "no storage failures",
+						reading: { _tag: pending ? "Pending" : "Text" },
 						remaining: null,
 						credential: null,
 					},
-					firing: observation.storageError === true,
+					firing: observation.storageError ?? wasFiring(rule.id, "collector"),
 				},
 			];
 		}
@@ -220,11 +224,20 @@ export const evaluate = (
 						];
 					case "remaining": {
 						const window = credential.quota.windows.find((w) => w.label === rule.window);
+						const observedAt = credential.quota.windowObservedAt?.get(rule.window);
 						const before = wasFiring(rule.id, subject);
 						const stale =
 							window?.resetsAt != null &&
 							!(Date.parse(window.resetsAt) > Date.parse(observation.now));
-						if (!window || stale) {
+						if (
+							!window ||
+							stale ||
+							!fresh(
+								observedAt === undefined ? credential.quota.observedAt : observedAt,
+								Date.parse(observation.now),
+								QUOTA_STALE_MS,
+							)
+						) {
 							const what = `${rule.window} ${stale ? "reset" : "unavailable"}`;
 							return [
 								{
@@ -263,6 +276,13 @@ export const evaluate = (
 						];
 					}
 					case "reset-expiry": {
+						const pending =
+							credential.provider === "claude" &&
+							!fresh(
+								credential.quota.bankedResetsObservedAt ?? null,
+								Date.parse(observation.now),
+								QUOTA_STALE_MS,
+							);
 						const expiresAt = credential.quota.bankedResets?.expiresAt ?? null;
 						const left = Date.parse(expiresAt ?? "") - Date.parse(observation.now);
 						return [
@@ -272,14 +292,18 @@ export const evaluate = (
 									subject,
 									credential,
 									what: "banked reset expiring",
-									detail: expiresAt
-										? `banked reset expires ${stamp(expiresAt)} on ${credential.label}`
-										: `no banked reset with an expiry on ${credential.label}`,
-									reading: { _tag: "Text" },
+									detail: pending
+										? `awaiting banked resets on ${credential.label}`
+										: expiresAt
+											? `banked reset expires ${stamp(expiresAt)} on ${credential.label}`
+											: `no banked reset with an expiry on ${credential.label}`,
+									reading: { _tag: pending ? "Pending" : "Text" },
 									remaining: null,
 									resetsAt: expiresAt,
 								},
-								firing: left > 0 && left <= rule.leadMinutes * 60_000,
+								firing: pending
+									? wasFiring(rule.id, subject)
+									: left > 0 && left <= rule.leadMinutes * 60_000,
 							},
 						];
 					}

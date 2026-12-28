@@ -56,7 +56,9 @@ export const Rule = Schema.Union([
 	Schema.Struct({
 		...common,
 		kind: Schema.Literal("failures"),
-		minutes: Schema.Number.pipe(Schema.check(Schema.isGreaterThan(0))),
+		minutes: Schema.Number.pipe(
+			Schema.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(90 * 24 * 60)),
+		),
 		rateAbove: Schema.Number.pipe(
 			Schema.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
 		),

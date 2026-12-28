@@ -1,0 +1,230 @@
+.tiles {
+	border: 1px solid var(--border);
+	background: var(--bg-card);
+}
+.tiles-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	overflow: hidden;
+}
+.tile {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	margin: 0 -1px -1px 0;
+	padding: var(--sp-6);
+	border: solid var(--border);
+	border-width: 0 1px 1px 0;
+	color: var(--fg);
+	text-decoration: none;
+	overflow-wrap: anywhere;
+}
+.tile:has(.tile-link:hover),
+.tile-whole:hover {
+	background: var(--bg-hover);
+}
+.tile-link {
+	color: inherit;
+	text-decoration: none;
+}
+.tile-link::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+.tile-link:focus-visible {
+	outline: none;
+}
+.tile-link:focus-visible::after,
+.tile-whole:focus-visible {
+	outline: 1px solid var(--fg-muted);
+	outline-offset: -3px;
+}
+.tile-identity {
+	display: flex;
+	align-items: center;
+	gap: var(--sp-2-5);
+	font-size: var(--text-base);
+	line-height: 20px;
+}
+.tile-identity > span:last-child {
+	min-width: 0;
+}
+.tile-identity small {
+	display: block;
+	line-height: 16px;
+	color: var(--fg-subtle);
+}
+.tile small,
+.tile-aside,
+.tile-foot,
+.tile-cancel {
+	font-size: var(--text-xs);
+}
+.tile-row {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--sp-2);
+}
+.tile > .tile-row:not(.tile-foot) {
+	margin-top: var(--sp-7);
+}
+.tile-reading {
+	white-space: nowrap;
+}
+.tile-reading strong {
+	font-size: 40px;
+	font-weight: var(--weight-regular);
+	line-height: 44px;
+	letter-spacing: -0.04em;
+}
+.tile-reading small {
+	margin-left: var(--sp-1);
+	font-size: var(--text-sm);
+	color: var(--fg-subtle);
+}
+.tile-reading[data-quiet] strong {
+	color: var(--fg-subtle);
+}
+.tile-reading[data-empty] strong,
+.tile [data-empty]:not(.tile-reading),
+.tile-foot[data-failure],
+.is-error {
+	color: var(--error);
+}
+.tile-aside,
+.tile-foot {
+	color: var(--fg-muted);
+}
+.tile-aside {
+	text-align: right;
+}
+.tile-track {
+	height: 3px;
+	margin-top: var(--sp-2-5);
+	background: var(--neutral-800);
+}
+.tile-track > span {
+	display: block;
+	height: 100%;
+	background: currentcolor;
+}
+.tile[data-stale] :is(.tile-track > span, .burn) {
+	color: var(--neutral-500);
+}
+.tile-foot {
+	margin: var(--sp-3) 0 0;
+	line-height: 16px;
+}
+.tile-foot + .tile-foot {
+	margin-top: var(--sp-1);
+}
+.tile-limits {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px var(--sp-4);
+	color: var(--fg-subtle);
+}
+.tile-limits b {
+	font-weight: var(--weight-regular);
+	color: var(--fg-muted);
+}
+.tile-expiry {
+	color: var(--fg);
+}
+.tile-actions {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: var(--sp-3);
+	margin-top: var(--sp-2);
+}
+.tile-cancel,
+.incidents-head button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--fg-muted);
+	font-family: inherit;
+	cursor: pointer;
+}
+.tile-cancel:hover,
+.incidents-head button:hover {
+	color: var(--accent);
+}
+.tile-skeleton {
+	margin-block: var(--sp-7) var(--sp-4);
+}
+
+.burn {
+	position: relative;
+	display: block;
+	height: 72px;
+	margin-top: var(--sp-4);
+}
+.burn svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
+}
+.burn :is(line, path) {
+	fill: none;
+	stroke: currentcolor;
+	stroke-width: 1.5;
+	vector-effect: non-scaling-stroke;
+}
+.burn :is(.burn-base, .burn-now, .burn-reset, .burn-crosshair) {
+	stroke: var(--border);
+	stroke-width: 1;
+}
+.burn .burn-now {
+	stroke: var(--border-strong);
+}
+.burn .burn-reset {
+	stroke: var(--fg-subtle);
+	stroke-dasharray: 2 3;
+}
+.burn .burn-crosshair {
+	stroke: var(--fg-muted);
+}
+.burn .burn-forecast {
+	stroke-dasharray: 3 3;
+}
+.burn-dot {
+	position: absolute;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: currentcolor;
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+}
+
+@media (max-width: 720px) {
+	.tiles-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.tile {
+		padding: var(--sp-4) var(--sp-3);
+	}
+	.tile > .tile-row:not(.tile-foot) {
+		margin-top: var(--sp-4);
+	}
+	.tile-reading strong {
+		font-size: 32px;
+		line-height: 36px;
+	}
+	.tile-limits {
+		column-gap: var(--sp-2);
+	}
+	.burn:not(.burn-large) {
+		height: 52px;
+	}
+	.tile-actions > button {
+		min-height: 44px;
+	}
+}

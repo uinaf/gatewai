@@ -3,7 +3,9 @@
 Go 1.26+ proxy server providing OpenAI/Gemini/Claude/Codex compatible APIs with OAuth and round-robin load balancing.
 
 ## Repository
-- GitHub: https://github.com/router-for-me/CLIProxyAPI
+- Fork: https://github.com/uinaf/gatewai
+- Upstream: https://github.com/router-for-me/CLIProxyAPI
+- Web UI: [console/AGENTS.md](console/AGENTS.md)
 
 ## Commands
 ```bash

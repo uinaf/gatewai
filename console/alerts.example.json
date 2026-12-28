@@ -1,0 +1,53 @@
+{
+	"rules": [
+		{
+			"id": "codex-weekly-low",
+			"kind": "remaining",
+			"scope": "provider:codex",
+			"window": "weekly",
+			"remainingBelow": 10,
+			"heartbeat": "https://uptime.betterstack.com/api/v1/heartbeat/<token>"
+		},
+		{
+			"id": "claude-5h-low",
+			"kind": "remaining",
+			"scope": "provider:claude",
+			"window": "5-hour",
+			"remainingBelow": 5
+		},
+		{
+			"id": "claude-weekly-low",
+			"kind": "remaining",
+			"scope": "provider:claude",
+			"window": "weekly",
+			"remainingBelow": 10
+		},
+		{
+			"id": "codex-weekly-exhaustion",
+			"kind": "exhaustion",
+			"enabled": false,
+			"scope": "provider:codex",
+			"window": "weekly",
+			"leadMinutes": 360
+		},
+		{
+			"id": "codex-weekly-unused",
+			"kind": "unused",
+			"enabled": false,
+			"scope": "provider:codex",
+			"window": "weekly",
+			"minUnusedPercent": 50,
+			"cycles": 3
+		},
+		{ "id": "failure-rate", "kind": "failures", "minutes": 15, "rateAbove": 20, "minRequests": 20 },
+		{
+			"id": "claude-reset-expiring",
+			"kind": "reset-expiry",
+			"scope": "provider:claude",
+			"leadMinutes": 60
+		},
+		{ "id": "cooldown", "kind": "cooldown" },
+		{ "id": "refresh-failed", "kind": "unhealthy", "forMinutes": 2 },
+		{ "id": "collector-stalled", "kind": "stalled", "minutes": 15 }
+	]
+}

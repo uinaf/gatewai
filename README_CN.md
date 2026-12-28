@@ -1,6 +1,6 @@
 # CLI Proxy API
 
-[English](README.md) | 中文 | [日本語](README_JA.md)
+[English](README.upstream.md) | 中文 | [日本語](README_JA.md)
 
 > [!WARNING]
 > CLIProxyAPI 计划于 **2027 年 1 月 1 日 00:00 UTC（北京时间 08:00）** 正式下线 `/v0/management` 下的内置管理 API。请在此之前将对这些接口的调用迁移至 `/v8/management`。**插件自定义的管理接口和插件资源路径不受影响。**

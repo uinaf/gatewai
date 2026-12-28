@@ -695,13 +695,43 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallReturnsRetryableError(t *tes
 	}
 }
 
+// Hold only the structured error until the manager has closed its output.
+// The translated error event still reaches the client before cancellation.
+type aiStudioDelayedErrorExecutor struct {
+	*AIStudioExecutor
+	release   <-chan struct{}
+	delivered chan error
+}
+
+func (e *aiStudioDelayedErrorExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+	stream, err := e.AIStudioExecutor.ExecuteStream(ctx, auth, req, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan cliproxyexecutor.StreamChunk)
+	go func() {
+		defer close(out)
+		defer close(e.delivered)
+		for chunk := range stream.Chunks {
+			if chunk.Err != nil {
+				<-e.release
+			}
+			out <- chunk
+			if chunk.Err != nil {
+				e.delivered <- chunk.Err
+			}
+		}
+	}()
+	return &cliproxyexecutor.StreamResult{Headers: stream.Headers, Chunks: out}, nil
+}
+
 func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure(t *testing.T) {
 	malformedBody := `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":10,"thoughtsTokenCount":313,"totalTokenCount":443},"modelVersion":"gemini-4-argon"}`
-	for _, mode := range []string{"stream_end", "http_resp"} {
+	for _, mode := range []string{"stream_end/cancel_first", "stream_end/error_first", "http_resp"} {
 		t.Run(mode, func(t *testing.T) {
 			authID := "aistudio-cancel-" + mode
 			connected := make(chan struct{})
-			canceled := make(chan struct{})
+			endStream := make(chan struct{})
 			relay := wsrelay.NewManager(wsrelay.Options{
 				ProviderFactory: func(*http.Request) (string, error) { return authID, nil },
 				OnConnected:     func(string) { close(connected) },
@@ -757,7 +787,11 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 						return
 					}
 				}
-				<-canceled
+				select {
+				case <-endStream:
+				case <-t.Context().Done():
+					return
+				}
 				if errWriteJSON := conn.WriteJSON(wsrelay.Message{ID: msg.ID, Type: wsrelay.MessageTypeStreamEnd}); errWriteJSON != nil {
 					clientDone <- errWriteJSON
 					return
@@ -775,7 +809,15 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			auth := &cliproxyauth.Auth{ID: authID, Provider: "aistudio", Status: cliproxyauth.StatusActive}
 			resultHook := &malformedFunctionCallResultHook{authID: auth.ID, results: make(chan cliproxyauth.Result, 1)}
 			manager := cliproxyauth.NewManager(nil, nil, resultHook)
-			manager.RegisterExecutor(exec)
+			release := make(chan struct{})
+			releaseError := sync.OnceFunc(func() { close(release) })
+			defer releaseError()
+			delivered := make(chan error, 1)
+			if mode == "stream_end/cancel_first" {
+				manager.RegisterExecutor(&aiStudioDelayedErrorExecutor{exec, release, delivered})
+			} else {
+				manager.RegisterExecutor(exec)
+			}
 			if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
 				t.Fatalf("Register() error = %v", errRegister)
 			}
@@ -784,7 +826,7 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 				registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 			})
 
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			req := cliproxyexecutor.Request{
 				Model:   "gemini-4-argon",
@@ -800,13 +842,32 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			if errStream != nil {
 				t.Fatalf("manager.ExecuteStream() error = %v", errStream)
 			}
-			var cancelOnce sync.Once
+			var sawEvent, sawError bool
 			for chunk := range streamRes.Chunks {
-				if strings.Contains(string(chunk.Payload), "event: error") {
-					cancelOnce.Do(func() {
+				if !sawEvent && strings.Contains(string(chunk.Payload), "event: error") {
+					sawEvent = true
+					if mode != "stream_end/error_first" {
 						cancel()
-						close(canceled)
-					})
+					}
+					close(endStream)
+				}
+				if chunk.Err != nil {
+					sawError = true
+					cancel()
+				}
+			}
+			if mode != "http_resp" && (!sawEvent || sawError != (mode == "stream_end/error_first")) {
+				t.Fatalf("unexpected delivery order: event=%v structured error=%v", sawEvent, sawError)
+			}
+			if mode == "stream_end/cancel_first" {
+				releaseError()
+				select {
+				case err := <-delivered:
+					if status, ok := err.(statusErr); !ok || status.StatusCode() != http.StatusBadGateway || status.ErrorCode() != cliproxyauth.ErrorCodeTransientTransport {
+						t.Fatalf("drained error = %T %v, want transient 502", err, err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("manager did not drain the structured error")
 				}
 			}
 			assertMalformedFunctionCallFailedUsage(t, capture.records)

@@ -54,13 +54,11 @@ var responsesWebsocketCompressionEnabled atomic.Bool
 // after terminal close ownership is claimed and before writing terminal frames.
 var responsesWebsocketBeforeTerminalWriteHook atomic.Pointer[func()]
 
-// responsesWebsocketBeforeReplayCloseHook and
-// responsesWebsocketAfterDisconnectSubscriberHook are test-only hooks for
-// deterministically exercising disconnect-vs-replay close ordering.
-var (
-	responsesWebsocketBeforeReplayCloseHook         atomic.Pointer[func()]
-	responsesWebsocketAfterDisconnectSubscriberHook atomic.Pointer[func()]
-)
+// Tests coordinate replay and disconnect on a single upgraded connection.
+type responsesWebsocketReplayHooks struct {
+	beforeReplayClose         func()
+	afterDisconnectSubscriber func()
+}
 
 func init() {
 	responsesWebsocketCompressionEnabled.Store(true)
@@ -595,6 +593,10 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 // response events back as JSON websocket text messages. `response.interrupt`
 // is forwarded to the current Codex upstream socket without starting a new turn.
 func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
+	h.responsesWebsocket(c, responsesWebsocketReplayHooks{})
+}
+
+func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks responsesWebsocketReplayHooks) {
 	upgrader := responsesWebsocketUpgrader
 	upgrader.EnableCompression = responsesWebsocketCompressionEnabled.Load()
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, websocketUpgradeHeaders(c.Request))
@@ -731,11 +733,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 						case <-stopCh:
 							return
 						case disconnectErr := <-disconnectCh:
-							defer func() {
-								if hook := responsesWebsocketAfterDisconnectSubscriberHook.Load(); hook != nil && *hook != nil {
-									(*hook)()
-								}
-							}()
+							if hooks.afterDisconnectSubscriber != nil {
+								defer hooks.afterDisconnectSubscriber()
+							}
 							if providerName == "codex" && codexDuplexStream.Load() {
 								// Only the selected credential's duplex stream owns closure:
 								// drain its acknowledgements and pending events in order.
@@ -1628,8 +1628,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				if replayedPinnedAuthFailure {
 					replayErr := responsesWebsocketHTTPReplayRequiredError()
 					wsTerminateErr = replayErr
-					if hook := responsesWebsocketBeforeReplayCloseHook.Load(); hook != nil && *hook != nil {
-						(*hook)()
+					if hooks.beforeReplayClose != nil {
+						hooks.beforeReplayClose()
 					}
 					matched, errClose := writer.closeForUpstreamError(replayErr)
 					if !matched {

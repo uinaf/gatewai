@@ -68,10 +68,8 @@ func TestV8UsageQueue(t *testing.T) {
 	}
 
 	const queue = "/v8/management/observability/usage/queue"
-	get := func(auth bool) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, queue+"?count=500", nil)
+	serve := func(r *http.Request, auth bool) *httptest.ResponseRecorder {
 		r.RemoteAddr = "127.0.0.1:1234"
-		r.Header.Set("X-Gatewai-Delivery", "1")
 		if auth {
 			r.Header.Set("Authorization", "Bearer synthetic")
 		}
@@ -79,10 +77,19 @@ func TestV8UsageQueue(t *testing.T) {
 		s.engine.ServeHTTP(w, r)
 		return w
 	}
+	get := func(auth bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, queue+"?count=500", nil)
+		r.Header.Set("X-Gatewai-Delivery", "1")
+		return serve(r, auth)
+	}
+	if w := serve(httptest.NewRequest(http.MethodGet, queue, nil), true); w.Code != http.StatusConflict {
+		t.Fatalf("GET without delivery header: got %d, want 409", w.Code)
+	}
 	if w := get(false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated GET %s: got %d, want 401", queue, w.Code)
 	}
-	idsOf := func(w *httptest.ResponseRecorder) []string {
+	idsOf := func(w *httptest.ResponseRecorder, want int) []string {
+		t.Helper()
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s: got %d, want 200", queue, w.Code)
 		}
@@ -95,8 +102,8 @@ func TestV8UsageQueue(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &batch); err != nil {
 			t.Fatal(err)
 		}
-		if batch.StorageError || len(batch.Records) != size {
-			t.Fatalf("storage_error=%t, got %d records, want %d", batch.StorageError, len(batch.Records), size)
+		if batch.StorageError || batch.Records == nil || len(batch.Records) != want {
+			t.Fatalf("expected %d records without storage errors, got %s", want, w.Body)
 		}
 		ids := make([]string, 0, size)
 		seen := make(map[string]bool, size)
@@ -109,9 +116,21 @@ func TestV8UsageQueue(t *testing.T) {
 		}
 		return ids
 	}
-	first := idsOf(get(true))
+	first := idsOf(get(true), size)
+	body, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := func(auth bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, queue+"/ack", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		return serve(r, auth)
+	}
+	if w := ack(false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST %s/ack: got %d, want 401", queue, w.Code)
+	}
 	replay := get(true)
-	if !slices.Equal(first, idsOf(replay)) {
+	if !slices.Equal(first, idsOf(replay, size)) {
 		t.Fatal("replay changed request IDs")
 	}
 	if benchmark {
@@ -127,5 +146,15 @@ func TestV8UsageQueue(t *testing.T) {
 			t.Fatal("benchmark failed to replay the fixed batch")
 		}
 		t.Logf("V8UsageQueue500 %s", result)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		w := ack(true)
+		var result struct {
+			Acknowledged bool `json:"acknowledged"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Acknowledged {
+			t.Fatalf("POST %s/ack attempt %d: got %d %s", queue, attempt, w.Code, w.Body)
+		}
+		idsOf(get(true), 0)
 	}
 }

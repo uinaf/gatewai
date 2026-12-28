@@ -182,7 +182,8 @@ retain the corresponding business operation's fields.
 | `/observability/logs/errors/<name>` | GET | Download an error-log file. |
 | `/observability/logs/requests/<id>` | GET | Get a request log. |
 | `/observability/usage/api-keys` | GET | Get API-key usage. |
-| `/observability/usage/queue` | GET | Get queued usage events. |
+| `/observability/usage/queue` | GET | Read usage events (`count` defaults to 1). With durable delivery, send `X-Gatewai-Delivery: 1` or receive 409. The response contains `records` and `storage_error`. Unacknowledged records replay with the same `request_id`. Without durable delivery, each read consumes the returned array. |
+| `/observability/usage/queue/ack` | POST | After persisting durable records, send a JSON array of 1–500 `request_id` UUIDs. A 200 response with `{"acknowledged":true}` means the batch was processed. Unknown and previously acknowledged IDs are ignored. Avoid `null` entries: they decode as the zero UUID. Returns 400 if decoding fails or the count is outside 1–500, 409 if durable delivery is disabled, or 503 on storage failure. |
 | `/credentials` | GET, POST, DELETE | List, upload, or delete credential files. |
 | `/credentials/models` | GET | Get credential models. |
 | `/credentials/download` | GET | Download a credential file. |

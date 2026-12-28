@@ -236,7 +236,7 @@ func TestHubReview_ByteBudgetBackpressureAndReclaim(t *testing.T) {
 	srvSlow := dialRole(t, srv.URL, "key-mem", RoleServer, "srv-mem-slow", "Slow Mem Server")
 	srvClean := dialRole(t, srv.URL, "key-mem", RoleServer, "srv-mem-clean", "Clean Mem Server")
 	cli := dialRole(t, srv.URL, "key-mem", RoleClient, "cli-mem", "Mem Client")
-	_ = readTextJSONFrame(t, cli)
+	waitServersVisible(t, cli, "srv-mem-slow", "srv-mem-clean")
 
 	gotFull := make(chan struct{})
 	barrierCh := make(chan error, 1)
@@ -349,6 +349,7 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
 		t.Fatalf("expected initial empty server_list, got %s", initFrame.Raw)
 	}
 
+	online := make(chan struct{}, 1)
 	localServers := make(map[string]ServerInfo)
 	doneReading := make(chan struct{})
 	go func() {
@@ -375,6 +376,9 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
 					Name: frame.Get("server.name").String(),
 					Type: frame.Get("server.type").String(),
 				}
+				if id == "ephemeral-srv-0" {
+					online <- struct{}{}
+				}
 			case ControlTypeServerOffline:
 				delete(localServers, frame.Get("server.uuid").String())
 			}
@@ -389,8 +393,10 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
 	}
 
 	sConn := dialRole(t, srv.URL, "key-lin", RoleServer, "ephemeral-srv-0", "Ephemeral")
+	waitTunnelSignal(t, online, "server_online before race snapshot")
 	hookEntered := make(chan struct{})
 	var hookOnce sync.Once
+	hub.mu.Lock()
 	hub.testBeforeListServersEnqueue = func() {
 		hookOnce.Do(func() {
 			close(hookEntered)
@@ -409,6 +415,7 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
 			}
 		})
 	}
+	hub.mu.Unlock()
 	sendListReq("race-snapshot")
 	<-hookEntered
 	<-unregistered

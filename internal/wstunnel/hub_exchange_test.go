@@ -240,7 +240,15 @@ func TestHubExchange_ManyToManyFullDuplexMultiplexing(t *testing.T) {
 	hub := NewHub(Options{})
 	hub.UpdateAllowedAPIKeys([]string{"key-mesh"})
 	t.Cleanup(hub.Close)
-	srv := httptest.NewServer(hub)
+	// Dial can return before commitPeer. ServeHTTP returns after registration,
+	// so wait for each server before any client takes its initial snapshot.
+	registered := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hub.ServeHTTP(w, r)
+		if r.URL.Query().Get("role") == string(RoleServer) {
+			registered <- struct{}{}
+		}
+	}))
 	t.Cleanup(srv.Close)
 
 	const numPeers = 3
@@ -248,6 +256,7 @@ func TestHubExchange_ManyToManyFullDuplexMultiplexing(t *testing.T) {
 	serverWriteMu := make([]sync.Mutex, numPeers)
 	for s := 0; s < numPeers; s++ {
 		servers[s] = dialRole(t, srv.URL, "key-mesh", RoleServer, fmt.Sprintf("srv-%d", s), fmt.Sprintf("Server %d", s))
+		waitTunnelSignal(t, registered, "mesh server registration")
 	}
 
 	clients := make([]*websocket.Conn, numPeers)

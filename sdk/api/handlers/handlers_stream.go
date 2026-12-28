@@ -107,11 +107,10 @@ func (h *BaseAPIHandler) ResolveExecutionPoolTarget(ctx context.Context, handler
 	if routeDecision.ExecutorPluginID != "" {
 		return ExecutionPoolTarget{}, false
 	}
-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions, ctx)
+	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, handlerType, modelName, false, routeDecision, execOptions)
 	if errMsg != nil {
 		return ExecutionPoolTarget{}, false
 	}
-	providers = adjustExecutionProvidersForEntryProtocol(handlerType, providers)
 	reqMeta := requestExecutionMetadata(ctx)
 	delete(reqMeta, coreexecutor.PinnedAuthMetadataKey)
 	delete(reqMeta, coreexecutor.ExcludedAuthIDsMetadataKey)
@@ -526,17 +525,13 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	if routeDecision.ExecutorPluginID != "" {
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
-	providers, normalizedModel, errMsg := h.providersForExecution(uinafResolveAutoModel(ctx, modelName), originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
-	if errMsg == nil {
-		providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
-	}
+	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
 	if errMsg != nil {
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		errChan <- errMsg
 		close(errChan)
 		return nil, nil, errChan
 	}
-	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
 	explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
 	providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
 	if errMsg != nil {

@@ -9,12 +9,14 @@ export interface QuotaWindow {
 	readonly status: WindowStatus;
 }
 
-export interface BankedResets {
+interface BankedResets {
 	readonly available: number;
 	readonly expiresAt: string | null;
 }
 
 export interface Quota {
+	readonly bankedResetsObservedAt?: string;
+	readonly windowObservedAt?: ReadonlyMap<string, string | null> | undefined;
 	readonly observedAt: string | null;
 	readonly windows: ReadonlyArray<QuotaWindow>;
 	readonly credits: { readonly balance: number; readonly unlimited: boolean } | null;
@@ -140,13 +142,17 @@ export const quotaOf = (file: AuthFile): Quota => {
 		return (Number.isNaN(left) ? -Infinity : left) - (Number.isNaN(right) ? -Infinity : right);
 	});
 	const windows = new Map<string, QuotaWindow>();
+	const windowObservedAt = new Map<string, string | null>();
 	let observedAt: string | null = null;
 	let credits: Quota["credits"] = null;
 	let plan: string | null = null;
 	let overage: Quota["overage"] = null;
 	for (const snapshot of ordered) {
 		const signals = snapshot?.signals ?? {};
-		for (const window of windowsOf(file, signals)) windows.set(window.label, window);
+		for (const window of windowsOf(file, signals)) {
+			windows.set(window.label, window);
+			windowObservedAt.set(window.label, snapshot?.observed_at ?? null);
+		}
 		if (snapshot?.observed_at) observedAt = snapshot.observed_at;
 		const balance = finite(signals["X-Codex-Credits-Balance"]);
 		if (balance !== null) {
@@ -159,7 +165,11 @@ export const quotaOf = (file: AuthFile): Quota => {
 		const overageStatus = signals["Anthropic-Ratelimit-Unified-Overage-Status"];
 		if (overageStatus === "allowed" || overageStatus === "rejected") overage = overageStatus;
 	}
+	for (const [label, at] of windowObservedAt) {
+		if (at === observedAt) windowObservedAt.delete(label);
+	}
 	return {
+		...(windowObservedAt.size ? { windowObservedAt } : {}),
 		observedAt,
 		windows: [...windows.values()],
 		credits,

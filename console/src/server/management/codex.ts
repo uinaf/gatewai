@@ -98,7 +98,14 @@ export const withCodexUsage = (
 		return {
 			...credential,
 			plan: credential.plan ?? read?.plan_type ?? null,
-			quota: { ...credential.quota, windows, bankedResets, credits, observedAt },
+			quota: {
+				...credential.quota,
+				windows,
+				windowObservedAt: undefined,
+				bankedResets,
+				credits,
+				observedAt,
+			},
 		};
 	}),
 });

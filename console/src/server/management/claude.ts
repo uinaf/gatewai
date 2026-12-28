@@ -5,7 +5,6 @@ import { QUOTA_REFRESH_MS } from "#/domain/windows";
 import type { Observation } from "#/server/management/live-read";
 import type { Credential, Pools } from "#/server/management/credential";
 import {
-	type BankedResets,
 	claudeResetAt,
 	type Quota,
 	type QuotaWindow,
@@ -165,13 +164,18 @@ const decodeGrant = Schema.decodeUnknownOption(Grant);
 const bankedResetsOf = (
 	usage: ClaudeUsage | undefined,
 	observedAt: string,
-): BankedResets | null => {
+): Pick<Quota, "bankedResets" | "bankedResetsObservedAt"> => {
 	const ember = usage?.cedar_ember;
-	if (ember?.eligible !== true) return null;
+	if (ember?.eligible === false) return { bankedResets: null, bankedResetsObservedAt: observedAt };
+	if (!ember?.eligible || !ember.grants) return { bankedResets: null };
 	const now = Date.parse(observedAt);
-	const grants = (ember.grants ?? []).flatMap((entry) => {
+	let complete = true;
+	const grants = ember.grants.flatMap((entry) => {
 		const grant = decodeGrant(entry);
-		if (grant._tag === "None") return [];
+		if (grant._tag === "None") {
+			complete = false;
+			return [];
+		}
 		const {
 			resets_total: total,
 			resets_left: left,
@@ -179,14 +183,31 @@ const bankedResetsOf = (
 			ends_at: endsAt,
 		} = grant.value;
 		const ends = endsAt ? Date.parse(endsAt) : Number.NaN;
-		if (!total || total < 1 || !left || left < 1 || !(ends > now)) return [];
-		if (startsAt != null && !(Date.parse(startsAt) <= now)) return [];
+		const starts = startsAt == null ? now : Date.parse(startsAt);
+		if (
+			!total ||
+			total < 1 ||
+			left == null ||
+			left < 0 ||
+			left > total ||
+			!Number.isFinite(ends) ||
+			!Number.isFinite(starts)
+		) {
+			complete = false;
+			return [];
+		}
+		if (left < 1 || ends <= now || starts > now) return [];
 		return [{ left, ends }];
 	});
-	if (grants.length === 0) return null;
 	return {
-		available: grants.reduce((sum, grant) => sum + grant.left, 0),
-		expiresAt: new Date(Math.min(...grants.map((grant) => grant.ends))).toISOString(),
+		...(complete ? { bankedResetsObservedAt: observedAt } : {}),
+		bankedResets:
+			grants.length === 0
+				? null
+				: {
+						available: grants.reduce((sum, grant) => sum + grant.left, 0),
+						expiresAt: new Date(Math.min(...grants.map((grant) => grant.ends))).toISOString(),
+					},
 	};
 };
 
@@ -202,22 +223,14 @@ export const withClaudeUsage = (
 		const { value: read, observedAt } = observation;
 		const windows = claudeWindows(read, observedAt);
 		const onDemand = onDemandOf(read);
-		const bankedResets = bankedResetsOf(read, observedAt);
-		if (windows.length === 0) {
-			if (!onDemand && !bankedResets) return credential;
-			return {
-				...credential,
-				quota: { ...credential.quota, onDemand, bankedResets },
-			};
-		}
+		const resets = bankedResetsOf(read, observedAt);
 		return {
 			...credential,
 			quota: {
 				...credential.quota,
-				windows,
+				...(windows.length ? { windows, observedAt, windowObservedAt: undefined } : {}),
 				onDemand,
-				bankedResets,
-				observedAt,
+				...resets,
 			},
 		};
 	}),

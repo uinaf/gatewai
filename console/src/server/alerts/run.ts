@@ -2,6 +2,7 @@ import { Config, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 
 import type { QuotaAnalysis } from "#/domain/analysis";
+import { POOLS_REFETCH_MS } from "#/domain/windows";
 import { deliver } from "#/server/alerts/deliver";
 import { compose, type Notice, sendTelegram } from "#/server/alerts/telegram";
 import { evaluate, type FailureWindow, inScope, subjectsOf } from "#/server/alerts/evaluate";
@@ -70,10 +71,24 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 		const { rules, error } = yield* AlertRules;
 		if (rules.length === 0) return { fired: 0, cleared: 0 };
 		const subjects = subjectsOf(pools?.credentials ?? []);
-		if (pools) yield* rekeySubjects(subjects, now);
+		const completeInventory = pools && !pools.externalIncomplete;
+		if (completeInventory) yield* rekeySubjects(subjects, now);
 		else yield* markCredentialsUnavailable;
 		const states = yield* readStates;
 		const collector = yield* readCollectorState;
+		let storageError: boolean | null = collector.storageError;
+		if (!storageError && rules.some((rule) => rule.kind === "usage-storage")) {
+			const lastPop = Date.parse(collector.lastPopAt ?? "");
+			const age = Date.parse(now) - lastPop;
+			const [failed] = yield* sql`SELECT 1 FROM collector_state WHERE key = 'error:pop'`;
+			if (
+				failed ||
+				collector.blocked ||
+				!(age >= -POOLS_REFETCH_MS && age <= 15 * 60_000) ||
+				(collector.startedAt && lastPop < Date.parse(collector.startedAt))
+			)
+				storageError = null;
+		}
 		const firing = new Map(
 			states.filter((s) => s.firing).map((s) => [`${s.rule_id}\u0000${s.subject}`, s.resets_at]),
 		);
@@ -106,7 +121,7 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 				analysis,
 				previousReset: (id, subject) => firing.get(`${id}\u0000${subject}`) ?? null,
 				lastPopAt: collector.lastPopAt,
-				storageError: collector.storageError,
+				storageError,
 				startedAt: collector.startedAt,
 				now,
 			},
@@ -145,7 +160,7 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 				reason: condition.reason ?? null,
 			});
 		}
-		if (pools) {
+		if (completeInventory) {
 			if (error) {
 				for (const state of states) {
 					if (!ruleById.has(state.rule_id)) seen.add(`${state.rule_id}\u0000${state.subject}`);
@@ -177,10 +192,18 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 			}
 		}
 		for (const rule of applicable) {
-			if (!rule.heartbeat || !complete.has(rule.id)) continue;
+			if (!rule.heartbeat || (!complete.has(rule.id) && !pools?.externalIncomplete)) continue;
 			const firingRows = yield* sql<{ detail: string | null }>`
 				SELECT detail FROM alert_state WHERE rule_id = ${rule.id} AND firing = 1`;
 			if (!firingRows.length && !complete.get(rule.id)) continue;
+			if (
+				!firingRows.length &&
+				pools?.externalIncomplete &&
+				rule.kind !== "stalled" &&
+				rule.kind !== "usage-storage" &&
+				!rule.scope?.startsWith("credential:")
+			)
+				continue;
 			const detail =
 				firingRows
 					.map((row) => row.detail)

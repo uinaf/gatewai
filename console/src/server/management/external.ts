@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { Schema } from "effect";
 
+import { POOLS_REFETCH_MS } from "#/domain/windows";
 import type { Credential, Pools } from "#/server/management/credential";
 import type { QuotaWindow } from "#/server/management/quota";
 
@@ -42,30 +43,42 @@ const toWindow = (window: typeof ExternalWindow.Type): QuotaWindow => ({
 	status: window.status,
 });
 
-export const readExternalCredentials = (dir: string, now: number): ReadonlyArray<Credential> => {
+interface ExternalRead {
+	readonly credentials: ReadonlyArray<Credential>;
+	readonly complete: boolean;
+}
+
+export const readExternalCredentials = (dir: string, now: number): ExternalRead => {
 	const trimmed = dir.trim();
-	if (trimmed === "") return [];
+	if (trimmed === "") return { credentials: [], complete: true };
 	let entries: Array<string>;
 	try {
 		entries = readdirSync(trimmed)
 			.filter((entry) => entry.endsWith(".json") && !entry.startsWith("."))
 			.sort();
 	} catch {
-		return [];
+		return { credentials: [], complete: false };
 	}
+	let complete = true;
 	const credentials: Array<Credential> = [];
 	for (const entry of entries) {
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(readFileSync(join(trimmed, entry), "utf8"));
 		} catch {
+			complete = false;
 			continue;
 		}
 		const decoded = decodeSnapshot(parsed);
-		if (decoded._tag === "None") continue;
+		if (decoded._tag === "None") {
+			complete = false;
+			continue;
+		}
 		const snapshot = decoded.value;
 		const observedMs = Date.parse(snapshot.observedAt);
-		const stale = !Number.isFinite(observedMs) || now - observedMs > EXTERNAL_QUOTAS_STALE_MS;
+		const age = now - observedMs;
+		const stale = !(age >= -POOLS_REFETCH_MS && age <= EXTERNAL_QUOTAS_STALE_MS);
+		if (stale) complete = false;
 		for (const item of snapshot.credentials) {
 			const windows = stale ? [] : item.windows.map(toWindow);
 			credentials.push({
@@ -96,19 +109,17 @@ export const readExternalCredentials = (dir: string, now: number): ReadonlyArray
 			});
 		}
 	}
-	return credentials;
+	return { credentials, complete };
 };
 
-export const withExternalCredentials = (
-	pools: Pools,
-	external: ReadonlyArray<Credential>,
-): Pools => {
-	if (external.length === 0) return pools;
+export const withExternalCredentials = (pools: Pools, external: ExternalRead): Pools => {
 	const seen = new Set(pools.credentials.map((credential) => credential.authIndex));
-	const added = external.filter((credential) => {
+	const added = external.credentials.filter((credential) => {
 		if (seen.has(credential.authIndex)) return false;
 		seen.add(credential.authIndex);
 		return true;
 	});
-	return added.length === 0 ? pools : { ...pools, credentials: [...pools.credentials, ...added] };
+	const merged =
+		added.length === 0 ? pools : { ...pools, credentials: [...pools.credentials, ...added] };
+	return external.complete ? merged : { ...merged, externalIncomplete: true };
 };

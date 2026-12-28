@@ -132,7 +132,7 @@ export const insertRequests = (rows: ReadonlyArray<RequestRow>, registry: Client
 export const recordQueue = (queue: QueueStatus | null, blocked: boolean, storageError: boolean) =>
 	writeCollectorState({
 		usage_queue: queue ? JSON.stringify(queue) : null,
-		usage_blocked: blocked ? 1 : null,
+		usage_blocked: blocked ? new Date().toISOString() : null,
 		usage_storage_error: storageError ? 1 : null,
 	});
 
@@ -268,7 +268,9 @@ export const readCollectorState = Effect.gen(function* () {
 	const latest = errors[0];
 	const snapshot = decodeQueue(map.get("usage_queue"));
 	const queue = snapshot._tag === "Some" ? snapshot.value : null;
-	const blocked = map.has("usage_blocked");
+	const blocked = map.get("usage_blocked");
+	const blockedAt = blocked === "1" ? null : blocked;
+	const showBlocked = blocked !== undefined && (!latest || (blockedAt ?? "") > latest.at);
 	return {
 		queue: queue
 			? {
@@ -279,19 +281,19 @@ export const readCollectorState = Effect.gen(function* () {
 						: null,
 				}
 			: null,
-		blocked,
+		blocked: blocked !== undefined,
 		lastPopAt: map.get("last_pop_at") ?? null,
 		lastPopCount: Number(map.get("last_pop_count") ?? 0),
 		storageError: map.get("usage_storage_error") === "1",
 		rowsWritten: Number(map.get("rows_written") ?? 0),
 		lastSnapshotAt: map.get("last_snapshot_at") ?? null,
 		startedAt: map.get("started_at") ?? null,
-		lastError: blocked
+		lastError: showBlocked
 			? "usage batch blocked: invalid records retained on gateway"
 			: latest
 				? `${latest.stage}: ${latest.value}`
 				: null,
-		lastErrorAt: latest?.at || null,
+		lastErrorAt: (showBlocked ? blockedAt : latest?.at) || null,
 		usageReads: yield* usageReadsOf(map.get("usage_reads")),
 	};
 });

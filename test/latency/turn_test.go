@@ -4,6 +4,8 @@
 //
 //	go test -tags latency -count=1 -v ./test/latency -args -baseline /absolute/base -candidate /absolute/new
 //
+// Add -durable to include synchronous usage delivery to a fresh database per
+// child. Each turn must leave a committed record, checked outside the timers.
 // Control: pass the baseline twice and add -delay=100ms. Both turn metrics
 // should flag a slowdown; repeat without the delay to check host noise.
 // Report both revisions, Go version and raw runs. Repeat flagged comparisons
@@ -34,12 +36,14 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
+	bolt "go.etcd.io/bbolt"
 )
 
 var (
 	baseline  = flag.String("baseline", "", "absolute baseline server path")
 	candidate = flag.String("candidate", "", "absolute candidate server path")
 	delay     = flag.Duration("delay", 0, "control: delay candidate upstream text")
+	durable   = flag.Bool("durable", false, "enable and verify durable usage writes")
 )
 
 type sample struct {
@@ -155,6 +159,9 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 	// accidentally pass readiness, even in a concurrent benchmark.
 	model := "synthetic-" + strings.ToLower(rand.Text())
 	cfg := fmt.Sprintf(config, addr.Port, reject.URL, upstream.URL, model)
+	if *durable {
+		cfg += "observability: {usage: {usage-statistics-enabled: true}}\n"
+	}
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +178,10 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 	cmd.Env = []string{
 		"HOME=" + dir, "TMPDIR=" + dir, "HTTP_PROXY=" + reject.URL, "HTTPS_PROXY=" + reject.URL,
 		"GATEWAI_CLIENT_PROVIDERS=providers.json",
+	}
+	dbPath := filepath.Join(dir, "usage.db")
+	if *durable {
+		cmd.Env = append(cmd.Env, "MANAGEMENT_PASSWORD=synthetic", "GATEWAI_USAGE_DB="+dbPath)
 	}
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
@@ -274,5 +285,39 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 		ojson.GetBytesNoCopy(result, "response.status").String() != "completed" {
 		t.Fatalf("invalid turn: calls=%d delta=%s result=%s", calls.Load(), delta, result)
 	}
+	if *durable {
+		// Release the child's exclusive database lock before checking the write.
+		cancel()
+		<-done
+		verifyUsage(t, dbPath, fmt.Sprintf("%x", fingerprint))
+	}
 	return s, false
+}
+
+func verifyUsage(t *testing.T, path, clientHash string) {
+	t.Helper()
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatalf("open durable usage database: %v", err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("pending"))
+		if b == nil || b.Stats().KeyN != 1 {
+			return errors.New("expected one pending usage record")
+		}
+		_, record := b.Cursor().First()
+		if ojson.GetBytesNoCopy(record, "client_hash").String() != clientHash ||
+			ojson.GetBytesNoCopy(record, "provider").String() != "codex" {
+			return errors.New("pending usage does not match the synthetic Codex client")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("verified one durable usage record")
 }

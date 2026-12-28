@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { Config, Effect, Schema } from "effect";
+import { Config, Effect, Option, Schema } from "effect";
 
 const Scope = Schema.String.pipe(
 	Schema.check(
@@ -40,7 +40,7 @@ export const Rule = Schema.Union([
 	Schema.Struct({
 		...common,
 		kind: Schema.Literal("remaining"),
-		window: Schema.String,
+		window: Schema.NonEmptyString,
 		remainingBelow: Schema.Number.pipe(
 			Schema.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
 		),
@@ -70,13 +70,49 @@ export const Rule = Schema.Union([
 ]);
 export type Rule = typeof Rule.Type;
 
-const RulesFile = Schema.Struct({ rules: Schema.Array(Rule) }).pipe(
-	Schema.check(
-		Schema.makeFilter((file) => new Set(file.rules.map((r) => r.id)).size === file.rules.length, {
-			description: "rule ids must be unique",
-		}),
-	),
+const decodeFile = Schema.decodeUnknownOption(
+	Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown) })),
 );
+const decodeRule = Schema.decodeUnknownOption(Rule, { onExcessProperty: "error" });
+const decodeId = Schema.decodeUnknownOption(Schema.Struct({ id: common.id }));
+
+interface Configuration {
+	readonly rules: ReadonlyArray<Rule>;
+	readonly error: string | null;
+}
+
+const parseRules = (source: string): Configuration => {
+	const parsed = decodeFile(source);
+	if (Option.isNone(parsed))
+		return {
+			rules: [],
+			error: "invalid GATEWAI_ALERTS_FILE: expected a JSON object with a rules array",
+		};
+	const entries = parsed.value.rules;
+	const counts = new Map<string, number>();
+	for (const entry of entries) {
+		const id = decodeId(entry);
+		if (Option.isSome(id)) counts.set(id.value.id, (counts.get(id.value.id) ?? 0) + 1);
+	}
+	const invalid: number[] = [];
+	const rules: Rule[] = [];
+	for (const [index, entry] of entries.entries()) {
+		const decoded = decodeRule(entry);
+		if (Option.isNone(decoded) || counts.get(decoded.value.id) !== 1) {
+			invalid.push(index + 1);
+			continue;
+		}
+		const rule = decoded.value;
+		if ((rule.kind !== "exhaustion" && rule.kind !== "unused") || rule.enabled === true)
+			rules.push(rule);
+	}
+	return {
+		rules,
+		error: invalid.length
+			? `GATEWAI_ALERTS_FILE: check fields and duplicate IDs at rule positions ${invalid.join(", ")}`
+			: null,
+	};
+};
 
 export const describe = (rule: Rule): string =>
 	rule.forMinutes === undefined ? condition(rule) : `${condition(rule)} for ${rule.forMinutes}m`;
@@ -130,29 +166,13 @@ export const scopeLabel = (rule: Rule): string =>
 
 export const AlertRules = Config.String("GATEWAI_ALERTS_FILE").pipe(
 	Config.withDefault(""),
-	Effect.filterOrFail(
-		(file) => file !== "",
-		() => new Error("unset"),
-	),
 	Effect.flatMap((file) =>
-		Effect.try({
-			try: () => JSON.parse(readFileSync(file, "utf8")) as unknown,
-			catch: (cause) => new Error("cannot read alert rules", { cause }),
-		}),
+		file === ""
+			? Effect.succeed<Configuration>({ rules: [], error: null })
+			: Effect.try(() => readFileSync(file, "utf8")).pipe(Effect.map(parseRules)),
 	),
-	Effect.flatMap(Schema.decodeUnknownEffect(RulesFile)),
-	Effect.map((parsed): ReadonlyArray<Rule> =>
-		parsed.rules.filter(
-			(rule) => (rule.kind !== "exhaustion" && rule.kind !== "unused") || rule.enabled === true,
-		),
+	Effect.catch(() =>
+		Effect.succeed<Configuration>({ rules: [], error: "cannot read GATEWAI_ALERTS_FILE" }),
 	),
-	Effect.catch((error) =>
-		(error instanceof Error && error.message === "unset"
-			? Effect.void
-			: Effect.logWarning(
-					"alerts: rules unavailable",
-					"cannot read or validate GATEWAI_ALERTS_FILE",
-				)
-		).pipe(Effect.as<ReadonlyArray<Rule>>([])),
-	),
+	Effect.tap(({ error }) => (error ? Effect.logWarning("alerts", error) : Effect.void)),
 );

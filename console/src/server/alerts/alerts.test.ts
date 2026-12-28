@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { ConfigProvider, Effect, Fiber, Layer, Logger, Schema } from "effect";
@@ -24,6 +24,7 @@ import authFiles from "#/server/management/fixtures/auth-files.json";
 import usageQueue from "#/server/management/fixtures/usage-queue.json";
 import { AuthFiles, UsageRecord } from "#/server/management/schema";
 import { tempDir } from "#/server/temp-dir";
+import { alertsView } from "#/server/views/alerts";
 
 const usageRecords = usageQueue.map((record) => Schema.decodeUnknownSync(UsageRecord)(record));
 const pools = poolsOf(Schema.decodeUnknownSync(AuthFiles)(authFiles));
@@ -215,6 +216,7 @@ const testEnv = (options: {
 	);
 	return {
 		env,
+		file: join(dir, "alerts.json"),
 		posts,
 		messages: () => posts.filter(isMessage),
 		heartbeats: () => posts.filter((post) => !isMessage(post)),
@@ -434,10 +436,93 @@ test("a failed heartbeat post is retried on the next pass", async () => {
 	expect(states[0]?.firing).toBe(true);
 });
 
+test("unknown quota never sends a healthy heartbeat, even alongside a healthy account", async () => {
+	const { env, heartbeats } = testEnv({
+		rules: [
+			{ ...rule, heartbeat: "https://hb.test/low" },
+			{ ...exhaustion, heartbeat: "https://hb.test/forecast" },
+			{ ...unused, heartbeat: "https://hb.test/unused" },
+			{ id: "storage", kind: "usage-storage", heartbeat: "https://hb.test/storage" },
+		],
+	});
+	const healthy = reading(1, 10);
+	const missing = {
+		...codex,
+		name: "other",
+		label: "other",
+		quota: { ...codex.quota, windows: [] },
+	};
+	await Effect.gen(function* () {
+		yield* runAlerts(null, hour(0));
+		yield* runAlerts({ observedAt: hour(1), credentials: [healthy, missing] }, hour(1));
+		expect(
+			(yield* readStates).find((s) => s.credential === "other" && s.rule_id === rule.id)?.reading
+				._tag,
+		).toBe("Pending");
+		yield* runAlerts({ observedAt: hour(2), credentials: [reading(2, 10, 2)] }, hour(2));
+		yield* runAlerts({ observedAt: hour(3), credentials: [reading(3, 10)] }, hour(3));
+		yield* runAlerts(null, hour(4));
+		expect(
+			(yield* readStates).find((s) => s.rule_id === rule.id && s.credential === codex.name)?.reading
+				._tag,
+		).toBe("Pending");
+	}).pipe(Effect.provide(env), Effect.runPromise);
+	expect(heartbeats().map((p) => p.url)).toEqual([
+		"https://hb.test/storage",
+		"https://hb.test/storage",
+		"https://hb.test/storage",
+		"https://hb.test/low",
+		"https://hb.test/storage",
+		"https://hb.test/storage",
+	]);
+});
+
+test("invalid entries preserve incidents and expose only positions while independent rules run", async () => {
+	const secret = "private-fixture";
+	const heartbeat = `https://hb.test/${secret}`;
+	const { file, env, posts } = testEnv({ rules: [{ ...rule, heartbeat }] });
+	const logs: unknown[] = [];
+	await Effect.gen(function* () {
+		yield* runAlerts({ observedAt: hour(0), credentials: [reading(0, 95)] }, hour(0));
+		posts.length = 0;
+		const storage = { id: "storage", kind: "usage-storage", heartbeat: "https://hb.test/storage" };
+		writeFileSync(
+			file,
+			JSON.stringify({
+				$schema: "https://schema.test/alerts",
+				rules: [
+					{ ...rule, heartbeat, remainingBelow: 101 },
+					{ ...storage, id: "duplicate", heartbeat },
+					{ id: "duplicate", kind: secret },
+					storage,
+				],
+			}),
+		);
+		yield* runAlerts({ observedAt: hour(1), credentials: [] }, hour(1));
+		const view = yield* alertsView(1, null);
+		expect(view.error).toContain("1, 2, 3");
+		expect(view.incidents[0]).toMatchObject({ ended_at: null, retired: false });
+		expect(JSON.stringify(view)).not.toContain(secret);
+		expect(posts.map((p) => p.url)).toEqual([storage.heartbeat]);
+		writeFileSync(file, `{"rules":["${secret}"`);
+		yield* runAlerts(null, hour(2));
+		expect((yield* alertsView(1, null)).error).toContain("JSON");
+		unlinkSync(file);
+		expect((yield* alertsView(1, null)).error).toBe("cannot read GATEWAI_ALERTS_FILE");
+		expect(posts).toHaveLength(1);
+	}).pipe(
+		Effect.provide(env),
+		Effect.provide(Logger.layer([Logger.make(({ message }) => logs.push(message))])),
+		Effect.runPromise,
+	);
+	expect(JSON.stringify(logs)).not.toContain(secret);
+});
+
 test("rules with duplicate ids or out-of-range thresholds are rejected", async () => {
 	const dir = tempDir("gatewai-alerts-");
 	const bad = [
 		{ rules: [rule, rule] },
+		{ rules: [{ ...rule, unexpected: true }] },
 		{ rules: [{ ...exhaustion, leadMinutes: 0 }] },
 		{ rules: [{ ...unused, cycles: 1 }] },
 		{ rules: [{ ...unused, cycles: 5 }] },
@@ -456,7 +541,8 @@ test("rules with duplicate ids or out-of-range thresholds are rejected", async (
 			),
 			Effect.runPromise,
 		);
-		expect(rules).toEqual([]);
+		expect(rules.rules).toEqual([]);
+		expect(rules.error).toBeTruthy();
 	}
 });
 
@@ -485,10 +571,17 @@ test("a gateway outage still evaluates the stalled rule and leaves credential su
 			"2026-09-16T00:01:00Z",
 		);
 		const outage = yield* runAlerts(null, "2026-09-16T00:30:00Z");
+		expect((yield* alertsView(1, null)).rules[0]?.firing[0]?.detail).toBe(
+			`last known: weekly remaining 5% on ${codex.label}`,
+		);
 		const states = yield* readStates;
 		return { outage, states };
 	}).pipe(Effect.provide(env), Effect.runPromise);
 	expect(result.outage.fired).toBe(1);
+	expect(result.states[0]).toMatchObject({
+		reading: { _tag: "Pending" },
+		detail: `weekly remaining 5% on ${codex.label}`,
+	});
 	expect(result.states.map((s) => [s.rule_id, s.firing])).toEqual([
 		[rule.id, true],
 		["stalled", true],
@@ -592,10 +685,12 @@ test("a firing quota alert holds while its window is missing and resolves as rem
 		);
 		const held = yield* readStates;
 		const gone = yield* runAlerts({ observedAt: "x", credentials: [] }, "2026-09-16T00:02:00Z");
+		yield* runAlerts({ observedAt: "x", credentials: [] }, "2026-09-16T00:03:00Z");
 		return { missing, held, gone };
 	}).pipe(Effect.provide(env), Effect.runPromise);
 	expect(result.missing).toEqual({ fired: 0, cleared: 0 });
 	expect(result.held.map((s) => [s.rule_id, s.firing])).toEqual([[rule.id, true]]);
+	expect(result.held[0]?.detail).toBe(`weekly remaining 5% on ${codex.label}`);
 	expect(result.gone).toEqual({ fired: 0, cleared: 1 });
 	expect(heartbeats().map((post) => post.url)).toEqual([
 		"https://hb.test/abc/fail",
@@ -755,7 +850,10 @@ test("smart rules stay off until explicitly enabled", async () => {
 	const { env } = testEnv({
 		rules: [rule, { ...exhaustion, enabled: undefined }, { ...unused, enabled: false }],
 	});
-	expect(await AlertRules.pipe(Effect.provide(env), Effect.runPromise)).toEqual([rule]);
+	expect(await AlertRules.pipe(Effect.provide(env), Effect.runPromise)).toEqual({
+		rules: [rule],
+		error: null,
+	});
 });
 
 test("a slowing drain closes one forecast incident after the ETA leaves the lead time", async () => {
@@ -774,6 +872,27 @@ test("a slowing drain closes one forecast incident after the ETA leaves the lead
 	expect(messages()[1]?.body).toContain("recovered after");
 });
 
+test("a missing reading holds both smart incidents until a successful inventory confirms removal", async () => {
+	const { env, messages } = testEnv({ rules: [exhaustion, unused], telegram: true });
+	await Effect.gen(function* () {
+		for (let h = -336; h < 0; h += 0.5) {
+			yield* recordQuotaSnapshot(reading(h, 10, h < -168 ? -168 : 0), hour(h));
+		}
+		const drained = reading(0, 100, 168);
+		yield* recordQuotaSnapshot(drained, hour(0));
+		yield* runAlerts({ observedAt: hour(0), credentials: [drained] }, hour(0));
+		yield* runAlerts(
+			{ observedAt: hour(1), credentials: [{ ...codex, quota: { ...codex.quota, windows: [] } }] },
+			hour(1),
+		);
+		yield* runAlerts(null, hour(2));
+		expect((yield* readStates).filter((s) => s.firing)).toHaveLength(2);
+		for (const h of [3, 4]) yield* runAlerts({ observedAt: hour(h), credentials: [] }, hour(h));
+		expect((yield* listIncidents(1, 10)).rows.map((r) => r.ended_at)).toEqual([hour(3), hour(3)]);
+	}).pipe(Effect.provide(env), Effect.runPromise);
+	expect(messages().filter((m) => m.body.includes("account removed"))).toHaveLength(2);
+});
+
 test("a fresh early reset closes the forecast even before a new estimate is available", async () => {
 	const { env, messages } = testEnv({ rules: [exhaustion], telegram: true });
 	await Effect.gen(function* () {
@@ -787,7 +906,7 @@ test("a fresh early reset closes the forecast even before a new estimate is avai
 			hour(8.25),
 		);
 		expect((yield* readStates)[0]).toMatchObject({ firing: true, resets_at: hour(24) });
-		yield* runAlerts({ observedAt: hour(8.5), credentials: [] }, hour(8.5));
+		yield* runAlerts(null, hour(8.5));
 		expect((yield* readStates)[0]).toMatchObject({ firing: true, resets_at: hour(24) });
 		const reset = reading(9, 0, 177);
 		yield* recordQuotaSnapshot(reset, hour(9));

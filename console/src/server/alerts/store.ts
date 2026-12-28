@@ -22,6 +22,12 @@ const decodeStates = Schema.decodeUnknownEffect(Schema.Array(AlertState));
 const encodeReading = Schema.encodeSync(Schema.fromJsonString(Reading));
 const PENDING = encodeReading({ _tag: "Pending" });
 
+export const markCredentialsUnavailable = Effect.gen(function* () {
+	const sql = yield* SqlClient.SqlClient;
+	yield* sql`UPDATE alert_state SET reading = ${PENDING}
+		WHERE credential IS NOT NULL AND reading <> ${PENDING}`;
+});
+
 export const readStates = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient;
 	return yield* decodeStates(yield* sql`SELECT * FROM alert_state ORDER BY rule_id, subject`);
@@ -123,7 +129,9 @@ const applyConditionUnsafe = (
 				resets_at: null,
 			})}`;
 		} else {
-			yield* sql`UPDATE alert_state SET detail = ${condition.detail}, reading = ${reading},
+			const detail =
+				was && condition.reading._tag === "Pending" ? current.detail : condition.detail;
+			yield* sql`UPDATE alert_state SET detail = ${detail}, reading = ${reading},
 				credential = ${credential}, pending_since = ${pending}
 				WHERE rule_id = ${key.rule_id} AND subject = ${key.subject}`;
 		}

@@ -60,7 +60,10 @@ export const alertsView = (page: number, operator: string | null) =>
 						subject: s.subject,
 						credential: fileOf(s),
 						label: labelOf(s),
-						detail: s.detail ?? "",
+						detail:
+							s.reading._tag === "Pending" && s.detail
+								? `last known: ${s.detail}`
+								: (s.detail ?? ""),
 						reading: s.reading,
 						since: s.since ?? fetchedAt,
 					})),

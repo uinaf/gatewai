@@ -489,6 +489,7 @@ test("invalid entries preserve incidents and expose only positions while indepen
 		writeFileSync(
 			file,
 			JSON.stringify({
+				$schema: "https://schema.test/alerts",
 				rules: [
 					{ ...rule, heartbeat, remainingBelow: 101 },
 					{ ...storage, id: "duplicate", heartbeat },
@@ -570,10 +571,17 @@ test("a gateway outage still evaluates the stalled rule and leaves credential su
 			"2026-09-16T00:01:00Z",
 		);
 		const outage = yield* runAlerts(null, "2026-09-16T00:30:00Z");
+		expect((yield* alertsView(1, null)).rules[0]?.firing[0]?.detail).toBe(
+			`last known: weekly remaining 5% on ${codex.label}`,
+		);
 		const states = yield* readStates;
 		return { outage, states };
 	}).pipe(Effect.provide(env), Effect.runPromise);
 	expect(result.outage.fired).toBe(1);
+	expect(result.states[0]).toMatchObject({
+		reading: { _tag: "Pending" },
+		detail: `weekly remaining 5% on ${codex.label}`,
+	});
 	expect(result.states.map((s) => [s.rule_id, s.firing])).toEqual([
 		[rule.id, true],
 		["stalled", true],
@@ -677,14 +685,17 @@ test("a firing quota alert holds while its window is missing and resolves as rem
 		);
 		const held = yield* readStates;
 		const gone = yield* runAlerts({ observedAt: "x", credentials: [] }, "2026-09-16T00:02:00Z");
+		yield* runAlerts({ observedAt: "x", credentials: [] }, "2026-09-16T00:03:00Z");
 		return { missing, held, gone };
 	}).pipe(Effect.provide(env), Effect.runPromise);
 	expect(result.missing).toEqual({ fired: 0, cleared: 0 });
 	expect(result.held.map((s) => [s.rule_id, s.firing])).toEqual([[rule.id, true]]);
+	expect(result.held[0]?.detail).toBe(`weekly remaining 5% on ${codex.label}`);
 	expect(result.gone).toEqual({ fired: 0, cleared: 1 });
 	expect(heartbeats().map((post) => post.url)).toEqual([
 		"https://hb.test/abc/fail",
 		"https://hb.test/abc/fail",
+		"https://hb.test/abc",
 	]);
 	expect(messages().map((post) => JSON.parse(post.body).text as string)[1]).toContain(
 		"account removed",

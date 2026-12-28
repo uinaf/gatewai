@@ -72,7 +72,6 @@ export type Rule = typeof Rule.Type;
 
 const decodeFile = Schema.decodeUnknownOption(
 	Schema.fromJsonString(Schema.Struct({ rules: Schema.Array(Schema.Unknown) })),
-	{ onExcessProperty: "error" },
 );
 const decodeRule = Schema.decodeUnknownOption(Rule, { onExcessProperty: "error" });
 const decodeId = Schema.decodeUnknownOption(Schema.Struct({ id: common.id }));

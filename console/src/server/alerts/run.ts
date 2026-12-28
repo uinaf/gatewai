@@ -158,6 +158,7 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 			for (const row of removed) {
 				const rule = ruleById.get(row.rule_id);
 				if (!rule) continue;
+				if (!complete.has(rule.id)) complete.set(rule.id, true);
 				const own = /^([a-z0-9-]+):(.+)$/.exec(row.subject);
 				const name = row.credential ?? row.subject;
 				const stored = own ? { provider: own[1] ?? "", label: own[2] ?? "" } : known.get(name);

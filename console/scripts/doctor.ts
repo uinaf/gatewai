@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { managementUrl } from "../src/server/management/url.ts";
 
 type Outcome = "ok" | "fail" | "skip";
 const results: Array<[Outcome, string]> = [];
@@ -50,19 +51,14 @@ if (existsSync(".env.local")) {
 	report("skip", "no .env.local; run `pnpm run env` to point dev at a gateway");
 }
 
-const url = env.GATEWAI_MANAGEMENT_URL;
+const url = managementUrl(env.GATEWAI_MANAGEMENT_URL ?? "");
 const key = env.GATEWAI_MANAGEMENT_KEY;
-const host = (() => {
+if (env.GATEWAI_MANAGEMENT_URL && !url)
+	report("fail", "GATEWAI_MANAGEMENT_URL must end in /v8/management");
+if (url && key) {
+	const host = new URL(url).host;
 	try {
-		return url ? new URL(url).host : "";
-	} catch {
-		return "";
-	}
-})();
-if (url && key && !host) report("fail", `GATEWAI_MANAGEMENT_URL is not a valid url`);
-if (url && key && host) {
-	try {
-		const response = await fetch(`${url}/latest-version`, {
+		const response = await fetch(`${url}/server/latest-version`, {
 			headers: { authorization: `Bearer ${key}`, accept: "application/json" },
 			signal: AbortSignal.timeout(5000),
 		});
@@ -76,7 +72,7 @@ if (url && key && host) {
 	} catch (error) {
 		report(
 			"fail",
-			`gateway ${new URL(url).host} unreachable (${error instanceof Error ? error.name : "error"}); is the tailnet up?`,
+			`gateway ${host} unreachable (${error instanceof Error ? error.name : "error"}); is the tailnet up?`,
 		);
 	}
 }

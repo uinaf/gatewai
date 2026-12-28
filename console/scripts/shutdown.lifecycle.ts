@@ -26,7 +26,7 @@ await test("shutdown finishes a consumed batch and collection resumes after rest
 	const acknowledgements: unknown[] = [];
 	const gateway = createServer((req, res) => {
 		res.setHeader("content-type", "application/json");
-		if (req.url === "/usage-queue/ack") {
+		if (req.url === "/v8/management/observability/usage/queue/ack") {
 			let body = "";
 			req.setEncoding("utf8");
 			req.on("data", (chunk: string) => {
@@ -47,7 +47,7 @@ await test("shutdown finishes a consumed batch and collection resumes after rest
 			});
 			return;
 		}
-		if (req.url?.startsWith("/usage-queue?")) {
+		if (req.url?.startsWith("/v8/management/observability/usage/queue?")) {
 			assert.equal(req.headers["x-gatewai-delivery"], "1");
 			pops++;
 			events.emit("batch", res);
@@ -58,7 +58,7 @@ await test("shutdown finishes a consumed batch and collection resumes after rest
 		await once(gateway, "listening");
 		const address = gateway.address();
 		assert.ok(address && typeof address === "object");
-		const endpoint = `http://127.0.0.1:${address.port}`;
+		const endpoint = `http://127.0.0.1:${address.port}/v8/management`;
 		for (const id of ["first", "second", deliveryId, deliveryId]) {
 			const batch = new Promise<ServerResponse>((resolve) => events.once("batch", resolve));
 			const listening = once(events, "listening");

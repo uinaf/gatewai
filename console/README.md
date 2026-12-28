@@ -12,7 +12,7 @@ key in `/etc/gatewai/management-key` before starting the proxy. The proxy
 hashes it in the config file. Give UID 1000 read access to the key file.
 
 Run these commands from `console/` on the same Linux host. The console
-connects to `http://127.0.0.1:8317/v0/management`. Keep `HOST=127.0.0.1`:
+connects to `http://127.0.0.1:8317/v8/management`. Keep `HOST=127.0.0.1`:
 the console has no login and the image otherwise listens on all interfaces.
 
 ```bash
@@ -29,6 +29,11 @@ docker run --rm --network host --read-only --tmpfs /tmp \
 Open [the console](http://127.0.0.1:8080). If the ledger stays empty,
 check [collector health](http://127.0.0.1:8080/healthz) for a `usage` error.
 Quota can still show the last successful reading.
+
+Upgrade the gateway first. Durable queues require the v8
+[acknowledgement endpoint](../docs/management-api-v8.md#operational-endpoints).
+When upgrading the console, switch `GATEWAI_MANAGEMENT_URL` to a base ending
+in `/v8/management` at the same time. The console rejects a v0 base URL.
 
 Keep `/data` writable by UID 1000. Preserve it across upgrades: SQLite
 stores usage history and delivery receipts there. If you set `GATEWAI_USAGE_DB`
@@ -95,6 +100,18 @@ pnpm run verify
 docker build -t gatewai-console:local .
 pnpm run smoke gatewai-console:local
 ```
+
+After building the console, exercise delivery against a local gateway binary:
+
+```bash
+go build -C .. -o console/test-output ./cmd/server
+node scripts/management.integration.ts ./test-output
+rm test-output
+```
+
+The test uses loopback, temporary databases and a synthetic provider. It blocks
+v0, drops an acknowledgement request or response, then restarts the console
+and checks for one ledger entry and an empty queue.
 
 ## License
 

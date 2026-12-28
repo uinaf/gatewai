@@ -210,12 +210,17 @@ func (h *BaseAPIHandler) uinafExecutionProviders(ctx context.Context, protocol, 
 	return providers, normalized, errMsg
 }
 
-// uinafAllowedProviders drops the providers the calling client key may not use and
-// rejects the request with 403 when none remain.
+// Only reject a key with 403 if at least one provider could serve the request.
 func uinafAllowedProviders(ctx context.Context, model string, providers []string) ([]string, *interfaces.ErrorMessage) {
 	allowed, restricted := uinafContextProviders(ctx)
 	if !restricted {
 		return providers, nil
+	}
+	if len(providers) == 0 {
+		return nil, &interfaces.ErrorMessage{
+			StatusCode: http.StatusBadRequest,
+			Error:      fmt.Errorf("model %s has no provider for this protocol", model),
+		}
 	}
 	kept := make([]string, 0, len(providers))
 	for _, provider := range providers {

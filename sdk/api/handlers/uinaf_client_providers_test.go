@@ -165,6 +165,19 @@ func TestUinafProtocolProviderEligibility(t *testing.T) {
 	if target, ok := handler.ResolveExecutionPoolTarget(ctx, "claude", model, body); !ok || !slices.Equal(target.Providers, []string{"gemini-interactions"}) {
 		t.Errorf("eligible retry pool: %v, ok=%v", target.Providers, ok)
 	}
+
+	registry.GetGlobalRegistry().UnregisterClient("protocol-parity-codex")
+	_, _, ordinary = handler.ExecuteWithAuthManager(ctx, protocol, model, body, "")
+	_, _, errs = handler.ExecuteStreamWithAuthManager(ctx, protocol, model, body, "")
+	_, _, count = handler.ExecuteCountWithAuthManager(ctx, protocol, model, body, "")
+	for path, msg := range map[string]*interfaces.ErrorMessage{"ordinary": ordinary, "stream": <-errs, "count": count} {
+		if msg == nil || msg.StatusCode != http.StatusBadRequest || IsUinafModelNotAllowed(msg.Error) {
+			t.Errorf("%s: got %+v, want unsupported protocol", path, msg)
+		}
+	}
+	if _, ok := handler.ResolveExecutionPoolTarget(ctx, protocol, model, body); ok {
+		t.Error("unexpected retry target for unsupported protocol")
+	}
 }
 
 func TestUinafRetryPoolUsesClientProviders(t *testing.T) {

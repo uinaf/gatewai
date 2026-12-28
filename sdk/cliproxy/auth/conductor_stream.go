@@ -283,11 +283,34 @@ func shouldRecordCanceledUpstreamError(provider string, err error) bool {
 // response to the same upstream error. Plain client cancellations are not
 // recorded.
 func (m *Manager) recordCanceledUpstreamCooldown(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64) {
-	m.recordCanceledUpstreamCooldownWithStateOnly(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeral, executionSeq, false)
+	if !shouldRecordCanceledUpstreamError(provider, err) {
+		return
+	}
+	m.recordConfirmedCanceledFailure(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeral, executionSeq, false)
 }
 
-func (m *Manager) recordCanceledUpstreamCooldownWithStateOnly(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64, stateOnly bool) {
-	if m == nil || auth == nil || !shouldRecordCanceledUpstreamError(provider, err) {
+// AI Studio sends the Claude error event before its structured failure. A
+// client can cancel on that event while the 502 is still in flight.
+func shouldRecordCanceledStreamError(provider string, err error) bool {
+	if shouldRecordCanceledUpstreamError(provider, err) {
+		return true
+	}
+	if provider != "aistudio" || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		statusCodeFromError(err) != http.StatusBadGateway || errorCodeFromError(err) != ErrorCodeTransientTransport {
+		return false
+	}
+	message := err.Error()
+	if !ojson.Valid(message) {
+		return false
+	}
+	payload := ojson.Parse(message)
+	return payload.Get("type").String() == "error" &&
+		payload.Get("error.type").String() == "api_error" &&
+		payload.Get("error.message").String() == "Gemini response finished with MALFORMED_FUNCTION_CALL"
+}
+
+func (m *Manager) recordConfirmedCanceledFailure(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64, stateOnly bool) {
+	if m == nil || auth == nil {
 		return
 	}
 	retryAfter := retryAfterFromError(err)
@@ -317,6 +340,7 @@ func (m *Manager) drainCanceledStreamChunks(
 	executionSeq uint64,
 	ch <-chan cliproxyexecutor.StreamChunk,
 	outcomeState *atomic.Int32,
+	shouldRecord func(string, error) bool,
 ) bool {
 	if ch == nil {
 		return false
@@ -326,7 +350,7 @@ func (m *Manager) drainCanceledStreamChunks(
 		return false
 	}
 	tryRecord := func(err error) bool {
-		if err == nil || !shouldRecordCanceledUpstreamError(provider, err) {
+		if err == nil || !shouldRecord(provider, err) {
 			return false
 		}
 		recordSeq := executionSeq
@@ -346,7 +370,7 @@ func (m *Manager) drainCanceledStreamChunks(
 				active = latest
 			}
 		}
-		m.recordCanceledUpstreamCooldownWithStateOnly(ctx, active, provider, resultModel, routeModel, opts, err, ephemeral, recordSeq, stateOnly)
+		m.recordConfirmedCanceledFailure(ctx, active, provider, resultModel, routeModel, opts, err, ephemeral, recordSeq, stateOnly)
 		return true
 	}
 	for {
@@ -457,9 +481,9 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 		emit := func(chunk cliproxyexecutor.StreamChunk) bool {
 			if chunk.Err != nil && !failed {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					if shouldRecordCanceledUpstreamError(provider, chunk.Err) {
+					if shouldRecordCanceledStreamError(provider, chunk.Err) {
 						if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
-							m.recordCanceledUpstreamCooldown(ctx, currentAuth(), provider, resultModel, routeModel, opts, chunk.Err, ephemeralResult, executionSeq)
+							m.recordConfirmedCanceledFailure(ctx, currentAuth(), provider, resultModel, routeModel, opts, chunk.Err, ephemeralResult, executionSeq, false)
 						}
 						failed = true
 						return false
@@ -572,7 +596,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 				discardStreamChunks(remaining)
 				return
 			}
-			if m.drainCanceledStreamChunks(ctx, auth, resolveAuth, provider, resultModel, routeModel, opts, ephemeralResult, executionSeq, remaining, &outcomeState) {
+			if m.drainCanceledStreamChunks(ctx, auth, resolveAuth, provider, resultModel, routeModel, opts, ephemeralResult, executionSeq, remaining, &outcomeState, shouldRecordCanceledStreamError) {
 				failed = true
 			}
 		}
@@ -583,9 +607,9 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 			if ok := emit(chunk); !ok {
 				if !failed {
 					for _, rem := range buffered[i+1:] {
-						if rem.Err != nil && shouldRecordCanceledUpstreamError(provider, rem.Err) {
+						if rem.Err != nil && shouldRecordCanceledStreamError(provider, rem.Err) {
 							if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
-								m.recordCanceledUpstreamCooldown(ctx, currentAuth(), provider, resultModel, routeModel, opts, rem.Err, ephemeralResult, executionSeq)
+								m.recordConfirmedCanceledFailure(ctx, currentAuth(), provider, resultModel, routeModel, opts, rem.Err, ephemeralResult, executionSeq, false)
 							}
 							failed = true
 							break
@@ -1158,7 +1182,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 			}
 			if res != nil && res.Chunks != nil {
 				drainCtx := m.withCodexClientRequest(execCtx, isOpenAIImageExecutionOptions(execOpts), false, execOpts.Headers)
-				m.drainCanceledStreamChunks(drainCtx, fallbackAuth, resolveAttemptAuth, provider, resultModel, routeModel, execOpts, ephemeralResult, executionSeq, res.Chunks, &recorded)
+				m.drainCanceledStreamChunks(drainCtx, fallbackAuth, resolveAttemptAuth, provider, resultModel, routeModel, execOpts, ephemeralResult, executionSeq, res.Chunks, &recorded, shouldRecordCanceledUpstreamError)
 			}
 		}
 

@@ -727,7 +727,7 @@ func (e *aiStudioDelayedErrorExecutor) ExecuteStream(ctx context.Context, auth *
 
 func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure(t *testing.T) {
 	malformedBody := `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":10,"thoughtsTokenCount":313,"totalTokenCount":443},"modelVersion":"gemini-4-argon"}`
-	for _, mode := range []string{"stream_end/cancel_first", "stream_end/error_first", "http_resp"} {
+	for _, mode := range []string{"stream_end", "stream_end/cancel_first", "stream_end/error_first", "http_resp"} {
 		t.Run(mode, func(t *testing.T) {
 			authID := "aistudio-cancel-" + mode
 			connected := make(chan struct{})
@@ -807,7 +807,7 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 
 			exec := NewAIStudioExecutor(&config.Config{}, "aistudio", relay)
 			auth := &cliproxyauth.Auth{ID: authID, Provider: "aistudio", Status: cliproxyauth.StatusActive}
-			resultHook := &malformedFunctionCallResultHook{authID: auth.ID, results: make(chan cliproxyauth.Result, 1)}
+			resultHook := &malformedFunctionCallResultHook{authID: auth.ID, results: make(chan cliproxyauth.Result, 2)}
 			manager := cliproxyauth.NewManager(nil, nil, resultHook)
 			release := make(chan struct{})
 			releaseError := sync.OnceFunc(func() { close(release) })
@@ -856,7 +856,10 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 					cancel()
 				}
 			}
-			if mode != "http_resp" && (!sawEvent || sawError != (mode == "stream_end/error_first")) {
+			if mode != "http_resp" && !sawEvent {
+				t.Fatal("missing translated error event")
+			}
+			if mode == "stream_end/cancel_first" && sawError || mode == "stream_end/error_first" && !sawError {
 				t.Fatalf("unexpected delivery order: event=%v structured error=%v", sawEvent, sawError)
 			}
 			if mode == "stream_end/cancel_first" {
@@ -872,6 +875,11 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			}
 			assertMalformedFunctionCallFailedUsage(t, capture.records)
 			assertMalformedFunctionCallConductorResultUncooled(t, manager, auth.ID, "gemini-4-argon", resultHook.results)
+			select {
+			case duplicate := <-resultHook.results:
+				t.Fatalf("duplicate conductor result: %+v", duplicate)
+			default:
+			}
 			if errClient := <-clientDone; errClient != nil {
 				t.Fatal(errClient)
 			}

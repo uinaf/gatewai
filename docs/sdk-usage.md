@@ -10,6 +10,19 @@ The [example](../examples/embed/main.go) loads the initial settings with
 `sdk/config` and passes the same path to the builder for reloads. Keep the
 working directory stable if the path is relative.
 
+## Model catalogs
+
+Gatewai's running updater uses the embedded catalogs when `models.catalog`,
+`models.codex-catalog` or `models.devin-catalog` is empty. An explicit URL
+or absolute path selects that source even with `--local-model`. A failed
+refresh keeps the last valid catalog. Home mode disables the general and
+Devin catalogs.
+
+An on-demand refresh before the updater starts or after it stops uses the
+caller's fallback settings. With empty sources and local mode off, it can
+contact the upstream mirrors. Once the updater is active, an on-demand
+refresh skips embedded and disabled sources.
+
 ## Use the fork from another module
 
 The fork keeps CLIProxyAPI's module path. A plain `go get` resolves upstream.

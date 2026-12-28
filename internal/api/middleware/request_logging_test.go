@@ -928,15 +928,21 @@ func TestCaptureRequestInfoBoundsZstdExpansionWithoutAConfiguredLimit(t *testing
 	}
 }
 
-// The classic bomb (one segment frame that declares its whole content as its window, 49 KB for 512 MiB) is not decoded at all: its
-// window is past the bound, so the raw bytes are logged and nothing large is allocated.
+// A single-segment frame uses its full content size as the decoding window.
 func TestCaptureRequestInfoDoesNotDecodeASingleSegmentBomb(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	encoder, errNewWriter := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBestCompression))
+	encoder, errNewWriter := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithSingleSegment(true))
 	if errNewWriter != nil {
 		t.Fatal(errNewWriter)
 	}
 	bomb := encoder.EncodeAll(make([]byte, 64<<20), nil)
+	var header zstd.Header
+	if err := header.Decode(bomb); err != nil {
+		t.Fatal(err)
+	}
+	if !header.SingleSegment || header.FrameContentSize != 64<<20 {
+		t.Fatal("expected a single-segment 64 MiB frame")
+	}
 	if int64(len(bomb)) > maxErrorOnlyCapturedRequestBodyBytes {
 		t.Fatalf("the probe body is %d bytes", len(bomb))
 	}

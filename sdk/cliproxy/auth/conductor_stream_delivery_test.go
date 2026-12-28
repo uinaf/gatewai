@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -18,9 +19,15 @@ type taggedStreamFailure struct {
 
 func (taggedStreamFailure) ErrorCode() string { return ErrorCodeTransientTransport }
 
+type markedAIStudioFailure struct{ taggedStreamFailure }
+
+func (markedAIStudioFailure) IsAIStudioMalformedFunctionCall() bool { return true }
+
 func TestCanceledStreamAIStudioMalformedFunctionCall(t *testing.T) {
 	const payload = `{"type":"error","error":{"type":"api_error","message":"Gemini response finished with MALFORMED_FUNCTION_CALL"}}`
 	tagged := taggedStreamFailure{customStatusError{code: http.StatusBadGateway, msg: payload}}
+	marked := markedAIStudioFailure{tagged}
+	reworded := markedAIStudioFailure{taggedStreamFailure{customStatusError{code: 502, msg: "different wording"}}}
 	t.Run("canceled bootstrap", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -36,8 +43,8 @@ func TestCanceledStreamAIStudioMalformedFunctionCall(t *testing.T) {
 			identifier: auth.Provider,
 			streamFn: func(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 				chunks := make(chan cliproxyexecutor.StreamChunk, 2)
-				chunks <- cliproxyexecutor.StreamChunk{Err: tagged}
-				chunks <- cliproxyexecutor.StreamChunk{Err: tagged}
+				chunks <- cliproxyexecutor.StreamChunk{Err: marked}
+				chunks <- cliproxyexecutor.StreamChunk{Err: marked}
 				close(chunks)
 				cancel()
 				return &cliproxyexecutor.StreamResult{Chunks: chunks}, nil
@@ -53,11 +60,12 @@ func TestCanceledStreamAIStudioMalformedFunctionCall(t *testing.T) {
 		err            error
 		want           int
 	}{
-		{"confirmed", "aistudio", tagged, 1},
-		{"other provider", "gemini", tagged, 0},
+		{"confirmed", "aistudio", marked, 1},
+		{"wrapped and reworded", "aistudio", fmt.Errorf("stream: %w", reworded), 1},
+		{"other provider", "gemini", marked, 0},
 		{"untagged", "aistudio", tagged.customStatusError, 0},
-		{"invalid payload", "aistudio", taggedStreamFailure{customStatusError{code: 502, msg: payload + " trailing"}}, 0},
-		{"other status", "aistudio", taggedStreamFailure{customStatusError{code: 503, msg: payload}}, 0},
+		{"same text without marker", "aistudio", tagged, 0},
+		{"other status", "aistudio", markedAIStudioFailure{taggedStreamFailure{customStatusError{code: 503, msg: payload}}}, 0},
 		{"other transient error", "aistudio", taggedStreamFailure{customStatusError{code: 502, msg: `{"type":"error","error":{"type":"api_error","message":"Gemini response finished with MALFORMED_RESPONSE"}}`}}, 0},
 		{"plain cancellation", "aistudio", context.Canceled, 0},
 		{"deadline", "aistudio", context.DeadlineExceeded, 0},

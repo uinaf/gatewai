@@ -32,6 +32,13 @@ type AIStudioExecutor struct {
 	cfg      *config.Config
 }
 
+// The Claude error event has already been emitted. Keep its terminal cause
+// distinguishable from other zero-output 502s even if the client disconnects.
+type aiStudioMalformedFunctionCall struct{ statusErr }
+
+func (e aiStudioMalformedFunctionCall) Unwrap() error                       { return e.statusErr }
+func (aiStudioMalformedFunctionCall) IsAIStudioMalformedFunctionCall() bool { return true }
+
 // NewAIStudioExecutor creates a new AI Studio executor instance.
 //
 // Parameters:
@@ -448,8 +455,12 @@ func (e *AIStudioExecutor) consumeStream(
 		helps.InitializeApplyPatchStream(ctx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, &param)
 		metadataLogged := false
 		zeroOutputGuard := helps.NewGeminiZeroOutputStreamGuard(false, responseFormat)
-		failZeroOutput := func(finishReason string) bool {
-			streamErr = newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
+		failZeroOutput := func(action helps.GeminiZeroOutputStreamAction, finishReason string) bool {
+			failure := newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
+			streamErr = failure
+			if action == helps.GeminiZeroOutputEmitErrorThenFail {
+				streamErr = aiStudioMalformedFunctionCall{failure}
+			}
 			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 			_ = helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out)
 			return false
@@ -494,7 +505,7 @@ func (e *AIStudioExecutor) consumeStream(
 					case helps.GeminiZeroOutputContinue:
 						continue
 					case helps.GeminiZeroOutputFailNow:
-						return failZeroOutput(finishReason)
+						return failZeroOutput(action, finishReason)
 					case helps.GeminiZeroOutputEmitErrorThenFail:
 						errFrame := zeroOutputGuard.AbnormalFrame()
 						if len(errFrame) == 0 {
@@ -503,7 +514,7 @@ func (e *AIStudioExecutor) consumeStream(
 						if !emitRelayFrame(errFrame) {
 							return false
 						}
-						return failZeroOutput(finishReason)
+						return failZeroOutput(action, finishReason)
 					default:
 						for _, shell := range shells {
 							if !emitRelayFrame(shell) {
@@ -525,7 +536,7 @@ func (e *AIStudioExecutor) consumeStream(
 			shells, action, finishReason := zeroOutputGuard.Finalize()
 			switch action {
 			case helps.GeminiZeroOutputFailNow:
-				failZeroOutput(finishReason)
+				failZeroOutput(action, finishReason)
 				return
 			case helps.GeminiZeroOutputEmitErrorThenFail:
 				errFrame := zeroOutputGuard.AbnormalFrame()
@@ -535,7 +546,7 @@ func (e *AIStudioExecutor) consumeStream(
 				if !emitRelayFrame(errFrame) {
 					return
 				}
-				failZeroOutput(finishReason)
+				failZeroOutput(action, finishReason)
 				return
 			default:
 				for _, shell := range shells {
@@ -656,7 +667,7 @@ func (e *AIStudioExecutor) consumeStream(
 				}
 				switch action {
 				case helps.GeminiZeroOutputFailNow:
-					return failZeroOutput(finishReason)
+					return failZeroOutput(action, finishReason)
 				case helps.GeminiZeroOutputEmitErrorThenFail:
 					errFrame := zeroOutputGuard.AbnormalFrame()
 					if len(errFrame) == 0 {
@@ -665,7 +676,7 @@ func (e *AIStudioExecutor) consumeStream(
 					if !emitRelayFrame(errFrame) {
 						return false
 					}
-					return failZeroOutput(finishReason)
+					return failZeroOutput(action, finishReason)
 				default:
 					for _, shell := range shells {
 						if !emitRelayFrame(shell) {
@@ -727,7 +738,7 @@ func (e *AIStudioExecutor) consumeStream(
 			shells, action, finishReason := zeroOutputGuard.Finalize()
 			switch action {
 			case helps.GeminiZeroOutputFailNow:
-				failZeroOutput(finishReason)
+				failZeroOutput(action, finishReason)
 				return
 			case helps.GeminiZeroOutputEmitErrorThenFail:
 				errFrame := zeroOutputGuard.AbnormalFrame()
@@ -737,7 +748,7 @@ func (e *AIStudioExecutor) consumeStream(
 				if !emitRelayFrame(errFrame) {
 					return
 				}
-				failZeroOutput(finishReason)
+				failZeroOutput(action, finishReason)
 				return
 			default:
 				for _, shell := range shells {

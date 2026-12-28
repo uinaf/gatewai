@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -676,6 +677,9 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallReturnsRetryableError(t *tes
 		if streamErr == nil {
 			t.Fatalf("%s ExecuteStream() chunk.Err = nil, want 502 error propagated", mode)
 		}
+		if _, marked := errors.AsType[aiStudioMalformedFunctionCall](streamErr); marked {
+			t.Fatalf("%s bootstrap error marked as a post-commit failure", mode)
+		}
 		streamText := combined.String()
 		if strings.TrimSpace(streamText) != "" {
 			t.Fatalf("%s stream unexpectedly emitted payload before bootstrap retryable error:\n%s", mode, streamText)
@@ -866,8 +870,11 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 				releaseError()
 				select {
 				case err := <-delivered:
-					if status, ok := err.(statusErr); !ok || status.StatusCode() != http.StatusBadGateway || status.ErrorCode() != cliproxyauth.ErrorCodeTransientTransport {
+					if status, ok := errors.AsType[statusErr](err); !ok || status.StatusCode() != http.StatusBadGateway || status.ErrorCode() != cliproxyauth.ErrorCodeTransientTransport {
 						t.Fatalf("drained error = %T %v, want transient 502", err, err)
+					}
+					if err.Error() != `{"type":"error","error":{"type":"api_error","message":"Gemini response finished with MALFORMED_FUNCTION_CALL"}}` {
+						t.Fatalf("unexpected Claude error payload: %s", err)
 					}
 				case <-time.After(3 * time.Second):
 					t.Fatal("manager did not drain the structured error")

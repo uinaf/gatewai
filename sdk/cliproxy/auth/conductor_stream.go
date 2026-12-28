@@ -299,14 +299,8 @@ func shouldRecordCanceledStreamError(provider string, err error) bool {
 		statusCodeFromError(err) != http.StatusBadGateway || errorCodeFromError(err) != ErrorCodeTransientTransport {
 		return false
 	}
-	message := err.Error()
-	if !ojson.Valid(message) {
-		return false
-	}
-	payload := ojson.Parse(message)
-	return payload.Get("type").String() == "error" &&
-		payload.Get("error.type").String() == "api_error" &&
-		payload.Get("error.message").String() == "Gemini response finished with MALFORMED_FUNCTION_CALL"
+	var marker interface{ IsAIStudioMalformedFunctionCall() bool }
+	return errors.As(err, &marker) && marker.IsAIStudioMalformedFunctionCall()
 }
 
 func (m *Manager) recordConfirmedCanceledFailure(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64, stateOnly bool) {

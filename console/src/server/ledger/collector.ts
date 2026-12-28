@@ -10,6 +10,7 @@ import {
 	insertRequests,
 	pruneRequests,
 	recordQuotaSnapshot,
+	recordQueue,
 	rollupSince,
 	storeDeliveries,
 	toRow,
@@ -39,28 +40,56 @@ const noteError = (stage: string, message: string) =>
 const clearError = (stage: string) =>
 	writeCollectorState({ [`error:${stage}`]: null, [`error_at:${stage}`]: null });
 
-export const popOnce = Effect.gen(function* () {
+const collectBatch = Effect.gen(function* () {
 	const api = yield* ManagementApi;
 	const registry = yield* ClientRegistry;
-	const batch = yield* api.popUsage(BATCH);
+	const batch = yield* api
+		.popUsage(BATCH)
+		.pipe(
+			Effect.tapError((error) =>
+				error.blockedBatch === undefined
+					? Effect.void
+					: recordQueue(error.blockedBatch.queue, true, error.blockedBatch.storageError),
+			),
+		);
 	const receivedAt = now();
 	let written: number;
 	if (batch.kind === "durable") {
-		if (batch.storageError) yield* writeCollectorState({ usage_storage_error: 1 });
-		written = yield* storeDeliveries(batch.records, registry, receivedAt);
+		written = yield* storeDeliveries(batch.records, registry, receivedAt, batch).pipe(
+			Effect.tapError(() =>
+				recordQueue(batch.queue, false, batch.storageError).pipe(Effect.ignore),
+			),
+		);
 		yield* batch.acknowledge;
 	} else {
 		const rows = batch.records.map((record) => toRow(record, receivedAt));
 		written = yield* insertRequests(rows, registry);
 		yield* incrementRowsWritten(written);
+		yield* recordQueue(null, false, false);
 	}
-	yield* writeCollectorState({
-		last_pop_at: receivedAt,
-		last_pop_count: batch.records.length,
-		usage_storage_error: batch.kind === "durable" && batch.storageError ? 1 : null,
-	});
+	return {
+		popped: batch.records.length,
+		written,
+		more:
+			batch.kind === "durable" &&
+			batch.records.length === BATCH &&
+			(batch.queue?.depth ?? 0) > BATCH,
+	};
+});
+
+export const popOnce = Effect.gen(function* () {
+	let popped = 0;
+	let written = 0;
+	for (let i = 0; i < 4; i++) {
+		const batch = yield* Effect.uninterruptible(collectBatch);
+		popped += batch.popped;
+		written += batch.written;
+		if (!batch.more) break;
+		yield* Effect.yieldNow;
+	}
+	yield* writeCollectorState({ last_pop_at: now(), last_pop_count: popped });
 	yield* clearError("pop");
-	return { popped: batch.records.length, written };
+	return { popped, written };
 });
 
 const usageFailure = (reads: ReadonlyArray<UsageRead>): string | null => {
@@ -178,7 +207,7 @@ export const Collector = Layer.effectDiscard(
 			return;
 		}
 		yield* writeCollectorState({ started_at: now() });
-		yield* loop("pop", POP_EVERY, Effect.uninterruptible(popOnce));
+		yield* loop("pop", POP_EVERY, popOnce);
 		yield* loop("snapshot", SNAPSHOT_EVERY, snapshotOnce);
 		yield* loop("maintain", MAINTAIN_EVERY, maintainOnce);
 		yield* Effect.logInfo("collector: started");

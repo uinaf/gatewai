@@ -38,6 +38,7 @@ const loaded = (
 	query,
 	accounts,
 	archived: [],
+	queue: null,
 	selected,
 	error: null,
 });

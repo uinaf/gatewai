@@ -103,6 +103,13 @@ export const LedgerPageNoDeps = Html.component({
 			],
 			headExtra: [h.span.class("page-note").children("used in the last 24h")],
 			children: [
+				view?.queue
+					? h.p
+							.class("u-meta")
+							.children(
+								`at last read: ${view.queue.depth} queued${view.queue.oldestSeconds === null ? "" : ` · oldest ${view.queue.oldestSeconds}s`} · ${view.queue.lost} lost in total`,
+							)
+					: null,
 				view?.error
 					? h.p.class("u-meta").attr("role", "status").children(`collector: ${view.error}`)
 					: null,

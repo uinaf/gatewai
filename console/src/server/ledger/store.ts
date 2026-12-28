@@ -6,7 +6,7 @@ import { SqlClient } from "effect/sql";
 import { type ClientLabels, hashKey } from "#/server/ledger/clients";
 import type { Credential } from "#/server/management/credential";
 import { UsageRead } from "#/server/management/live-read";
-import type { Delivery, UsageRecord } from "#/server/management/schema";
+import { type Delivery, QueueStatus, type UsageRecord } from "#/server/management/schema";
 import { failureReason } from "#/server/management/status";
 
 const RAW_RETENTION_DAYS = 90;
@@ -57,7 +57,11 @@ const keepsHeader = (name: string): boolean => {
 	);
 };
 
-export const toRow = (record: UsageRecord, receivedAt: string): RequestRow => {
+export const toRow = (
+	record: UsageRecord,
+	receivedAt: string,
+	clientHash = hashKey(record.api_key ?? ""),
+): RequestRow => {
 	const { api_key: _key, fail, response_headers: headers, ...fields } = record;
 	const rest = headers
 		? {
@@ -74,7 +78,7 @@ export const toRow = (record: UsageRecord, receivedAt: string): RequestRow => {
 	return {
 		request_id: requestId,
 		timestamp: iso(record.timestamp),
-		client_hash: hashKey(record.api_key ?? ""),
+		client_hash: clientHash,
 		provider: record.provider,
 		model: record.model,
 		auth_index: record.auth_index ?? null,
@@ -125,16 +129,25 @@ export const insertRequests = (rows: ReadonlyArray<RequestRow>, registry: Client
 		return written;
 	});
 
+export const recordQueue = (queue: QueueStatus | null, blocked: boolean, storageError: boolean) =>
+	writeCollectorState({
+		usage_queue: queue ? JSON.stringify(queue) : null,
+		usage_blocked: blocked ? 1 : null,
+		usage_storage_error: storageError ? 1 : null,
+	});
+
 export const storeDeliveries = (
 	records: ReadonlyArray<Delivery>,
 	registry: ClientLabels,
 	receivedAt: string,
+	status?: { readonly queue: QueueStatus | null; readonly storageError: boolean },
 ) =>
 	Effect.gen(function* () {
-		if (!Arr.isReadonlyArrayNonEmpty(records)) return 0;
 		const sql = yield* SqlClient.SqlClient;
 		return yield* sql.withTransaction(
 			Effect.gen(function* () {
+				if (status) yield* recordQueue(status.queue, false, status.storageError);
+				if (!Arr.isReadonlyArrayNonEmpty(records)) return 0;
 				const ids = Arr.map(records, (record) => ({ id: record.request_id }));
 				if (new Set(ids.map((row) => row.id)).size !== ids.length)
 					return yield* Effect.fail(new Error("duplicate delivery id"));
@@ -144,7 +157,7 @@ export const storeDeliveries = (
 				const fresh = new Set(added.map((row) => row.id));
 				const rows = records
 					.filter((record) => fresh.has(record.request_id))
-					.map(({ client_hash, ...record }) => ({ ...toRow(record, receivedAt), client_hash }));
+					.map(({ client_hash, ...record }) => toRow(record, receivedAt, client_hash));
 				const written = yield* insertRequests(rows, registry);
 				if (written !== rows.length)
 					return yield* Effect.fail(new Error("usage delivery was not stored"));
@@ -239,6 +252,7 @@ const usageReadsOf = (value: string | undefined): Effect.Effect<ReadonlyArray<Us
 			)
 		: Effect.succeed([]);
 
+const decodeQueue = Schema.decodeUnknownOption(Schema.fromJsonString(QueueStatus));
 export const readCollectorState = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient;
 	const rows = yield* sql<{ key: string; value: string }>`SELECT key, value FROM collector_state`;
@@ -252,14 +266,31 @@ export const readCollectorState = Effect.gen(function* () {
 		}))
 		.sort((a, b) => b.at.localeCompare(a.at));
 	const latest = errors[0];
+	const snapshot = decodeQueue(map.get("usage_queue"));
+	const queue = snapshot._tag === "Some" ? snapshot.value : null;
+	const blocked = map.has("usage_blocked");
 	return {
+		queue: queue
+			? {
+					depth: queue.depth,
+					lost: queue.lost,
+					oldestSeconds: queue.oldest_at
+						? Math.max(0, Math.floor((Date.now() - Date.parse(queue.oldest_at)) / 1000))
+						: null,
+				}
+			: null,
+		blocked,
 		lastPopAt: map.get("last_pop_at") ?? null,
 		lastPopCount: Number(map.get("last_pop_count") ?? 0),
 		storageError: map.get("usage_storage_error") === "1",
 		rowsWritten: Number(map.get("rows_written") ?? 0),
 		lastSnapshotAt: map.get("last_snapshot_at") ?? null,
 		startedAt: map.get("started_at") ?? null,
-		lastError: latest ? `${latest.stage}: ${latest.value}` : null,
+		lastError: blocked
+			? "usage batch blocked: invalid records retained on gateway"
+			: latest
+				? `${latest.stage}: ${latest.value}`
+				: null,
 		lastErrorAt: latest?.at || null,
 		usageReads: yield* usageReadsOf(map.get("usage_reads")),
 	};

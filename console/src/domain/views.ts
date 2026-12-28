@@ -145,6 +145,13 @@ export const LedgerLoaded = Schema.Struct({
 	...Context,
 	observedAt: Schema.NullOr(Schema.String),
 	query: LedgerQuery,
+	queue: Schema.NullOr(
+		Schema.Struct({
+			depth: Schema.Natural,
+			lost: Schema.Natural,
+			oldestSeconds: Schema.NullOr(Schema.Natural),
+		}),
+	),
 	accounts: Schema.Array(LedgerAccount),
 	archived: Schema.Array(Schema.Struct(AccountName)),
 	selected: Schema.NullOr(Schema.Struct({ ...AccountBurn, cycles: QuotaAnalysis.fields.cycles })),

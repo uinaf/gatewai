@@ -1,0 +1,102 @@
+.tiles-rules {
+	display: flex;
+	flex-wrap: wrap;
+}
+.tile-firing {
+	flex: 1 0 100%;
+}
+.tile-firing > .tile-row > .tile-aside {
+	font-size: var(--text-base);
+	color: var(--fg);
+}
+.tile-firing > .tile-foot > .tile-aside {
+	font-size: var(--text-xs);
+	color: var(--fg-subtle);
+}
+.tile-firing .tile-row.tile-foot {
+	margin-top: var(--sp-2-5);
+}
+.tile-message {
+	color: var(--error);
+}
+.tile-rule {
+	flex: 1 0 calc(100% / var(--rule-columns));
+	gap: var(--sp-1-5);
+	padding-block: var(--sp-5);
+}
+.rule-name {
+	color: var(--fg-muted);
+}
+.tile-rule small {
+	color: var(--fg-subtle);
+}
+.incidents {
+	margin-top: var(--sp-8);
+}
+.incidents-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--sp-3);
+	margin-bottom: var(--sp-3);
+}
+.incidents-head h2 {
+	margin: 0;
+	font-size: var(--text-sm);
+}
+.incidents-head button {
+	font-size: var(--text-xs);
+}
+.incidents .refetching + .incidents-head {
+	margin-top: var(--sp-4);
+}
+.incident summary {
+	display: grid;
+	grid-template-columns: 7ch minmax(0, 1fr) auto;
+	list-style: none;
+	cursor: pointer;
+}
+.incident summary::-webkit-details-marker {
+	display: none;
+}
+.incident summary > :not(:nth-child(2), .is-error) {
+	color: var(--fg-subtle);
+}
+.incident summary:hover > :nth-child(2),
+.incident[open] summary > :nth-child(2) {
+	color: var(--fg);
+}
+.incident-info {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: var(--sp-2) var(--sp-4);
+	padding: 0 0 var(--sp-4) calc(7ch + var(--sp-4));
+	font-size: var(--text-xs);
+	color: var(--fg-muted);
+	overflow-wrap: anywhere;
+}
+.incident-info a {
+	color: var(--fg);
+}
+
+@media (max-width: 720px) {
+	.tile-firing > .tile-row > .tile-aside {
+		font-size: var(--text-xs);
+	}
+	.tile-rule {
+		flex-basis: 50%;
+		padding-block: var(--sp-3);
+	}
+	.rule-name {
+		font-size: 12px;
+	}
+	.incidents-head button {
+		min-height: 44px;
+		margin-block: calc(-1 * var(--sp-3));
+	}
+	.incident-info {
+		padding-left: 0;
+	}
+}

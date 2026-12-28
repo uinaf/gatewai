@@ -1,0 +1,13 @@
+node_modules
+.DS_Store
+dist
+*.local
+.env
+.env.*
+!.env.example
+!AGENTS.md
+/data/
+*.sqlite
+*.sqlite-*
+.vitest/
+/.verify/

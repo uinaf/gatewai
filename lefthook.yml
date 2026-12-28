@@ -1,0 +1,6 @@
+pre-commit:
+  commands:
+    gatewai-console:
+      root: console/
+      glob: "console/**"
+      run: node_modules/.bin/vp staged

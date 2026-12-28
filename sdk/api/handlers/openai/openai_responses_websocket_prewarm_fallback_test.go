@@ -20,6 +20,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -35,6 +36,7 @@ type prewarmSessionTrackingExecutor struct {
 	requiredUpstreamWS []bool
 	closedSessionIDs   []string
 	disconnectChans    map[string]chan error
+	lastStream         context.Context
 	responseIDPrefix   string
 }
 
@@ -47,6 +49,7 @@ func (e *prewarmSessionTrackingExecutor) Execute(context.Context, *coreauth.Auth
 func (e *prewarmSessionTrackingExecutor) ExecuteStream(ctx context.Context, _ *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
 	e.mu.Lock()
 	e.streamCalls++
+	e.lastStream = ctx
 	callNum := e.streamCalls
 	e.payloads = append(e.payloads, bytes.Clone(req.Payload))
 	e.models = append(e.models, req.Model)
@@ -736,7 +739,29 @@ func TestResponsesWebsocketLocalPrewarmAfterWSSwitchToPluginRoute(t *testing.T) 
 			t.Fatalf("turn 3 type = %q, want %q", got, wsEventTypeCompleted)
 		}
 
-		// Trigger an upstream disconnect on the replacement session channel and verify downstream receives 1009.
+		// Reading the completed frame can race the server releasing its write lock.
+		// A disconnect during a write intentionally closes without a close frame.
+		codexExec.mu.Lock()
+		stream := codexExec.lastStream
+		calls := codexExec.streamCalls
+		codexExec.mu.Unlock()
+		if calls != 2 || !usage.StreamDeliveryTracked(stream) {
+			t.Fatalf("expected tracked delivery for the replacement stream, got %d calls", calls)
+		}
+		delivered := make(chan error, 1)
+		go func() {
+			err, _ := usage.WaitStreamDelivery(stream)
+			delivered <- err
+		}()
+		select {
+		case err := <-delivered:
+			if err != nil {
+				t.Fatalf("turn 3 delivery: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("waiting for turn 3 delivery")
+		}
+
 		if !codexExec.triggerDisconnect(upstreamSessionID, &websocket.CloseError{
 			Code: websocket.CloseMessageTooBig,
 			Text: "upstream message too big",

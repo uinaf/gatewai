@@ -25,7 +25,7 @@ import (
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
-func dialUinafResponsesWebsocket(t *testing.T, cfg *sdkconfig.SDKConfig, exec coreauth.ProviderExecutor, attributes map[string]string) *websocket.Conn {
+func dialUinafResponsesWebsocket(t *testing.T, cfg *sdkconfig.SDKConfig, exec coreauth.ProviderExecutor, attributes map[string]string) (*websocket.Conn, <-chan struct{}) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	manager := coreauth.NewManager(nil, nil, nil)
@@ -39,7 +39,11 @@ func dialUinafResponsesWebsocket(t *testing.T, cfg *sdkconfig.SDKConfig, exec co
 
 	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(cfg, manager))
 	router := gin.New()
-	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
+	done := make(chan struct{})
+	router.GET("/v1/responses/ws", func(c *gin.Context) {
+		defer close(done)
+		h.ResponsesWebsocket(c)
+	})
 	gateway := httptest.NewServer(router)
 	t.Cleanup(gateway.Close)
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses/ws", nil)
@@ -47,7 +51,7 @@ func dialUinafResponsesWebsocket(t *testing.T, cfg *sdkconfig.SDKConfig, exec co
 		t.Fatalf("dial websocket: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return conn
+	return conn, done
 }
 
 func writeAndReadUinafWebsocket(t *testing.T, conn *websocket.Conn, request string) ([]byte, error) {
@@ -97,7 +101,7 @@ func TestUinafResponsesWebsocketRetriesCodex1009OverHTTPUpstream(t *testing.T) {
 	upstream := &uinafCodexUpstream{}
 	server := httptest.NewServer(upstream)
 	t.Cleanup(server.Close)
-	conn := dialUinafResponsesWebsocket(t, &sdkconfig.SDKConfig{}, executor.NewCodexAutoExecutor(&config.Config{}),
+	conn, _ := dialUinafResponsesWebsocket(t, &sdkconfig.SDKConfig{}, executor.NewCodexAutoExecutor(&config.Config{}),
 		map[string]string{"base_url": server.URL, "api_key": "test", "websockets": "true"})
 
 	first, err := writeAndReadUinafWebsocket(t, conn, `{"type":"response.create","model":"uinaf-1009-model","input":[{"type":"message","role":"user","content":"first"}]}`)
@@ -191,7 +195,7 @@ func TestUinafResponsesWebsocketKeepsMessageTooBigCloseWithoutHTTPRetry(t *testi
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			exec := &uinafMessageTooBigExecutor{provider: tc.provider, tooBig: map[int]bool{tc.tooBig: true}}
-			conn := dialUinafResponsesWebsocket(t, &sdkconfig.SDKConfig{CodexResponseSteering: tc.steering}, exec, map[string]string{"websockets": "true"})
+			conn, done := dialUinafResponsesWebsocket(t, &sdkconfig.SDKConfig{CodexResponseSteering: tc.steering}, exec, map[string]string{"websockets": "true"})
 
 			var err error
 			for i, turn := range tc.turns {
@@ -203,7 +207,11 @@ func TestUinafResponsesWebsocketKeepsMessageTooBigCloseWithoutHTTPRetry(t *testi
 			if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseMessageTooBig {
 				t.Fatalf("oversized turn result = %v, want close 1009", err)
 			}
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("websocket handler did not return after close 1009")
+			}
 			exec.mu.Lock()
 			defer exec.mu.Unlock()
 			if got := fmt.Sprint(exec.http); got != tc.wantHTTP {

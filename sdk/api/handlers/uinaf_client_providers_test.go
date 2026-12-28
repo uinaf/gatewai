@@ -103,6 +103,83 @@ func TestUinafClientProvidersRejectUnlistedProviders(t *testing.T) {
 	}
 }
 
+func TestUinafImageProviderEligibility(t *testing.T) {
+	UseUinafClientProvidersForTest(t)
+	const model = "grok-imagine-image"
+	for _, provider := range []string{"codex", "xai"} {
+		id := "image-parity-" + provider
+		registry.GetGlobalRegistry().RegisterClient(id, provider, []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	}
+	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, coreauth.NewManager(nil, nil, nil))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	c.Set("userApiKey", "restricted-key")
+	ctx := context.WithValue(t.Context(), "gin", c)
+	for _, tc := range []struct {
+		model  string
+		status int
+	}{
+		{model, http.StatusForbidden},                 // Only xAI can generate this image.
+		{"uinaf-claude-model", http.StatusBadRequest}, // No provider can generate this image.
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			_, _, ordinary := handler.ExecuteImageWithAuthManager(ctx, registry.OpenAIImageModelType, tc.model, []byte(`{}`), "")
+			_, _, errs := handler.ExecuteImageStreamWithAuthManager(ctx, registry.OpenAIImageModelType, tc.model, []byte(`{}`), "")
+			for path, msg := range map[string]*interfaces.ErrorMessage{"ordinary": ordinary, "stream": <-errs} {
+				if msg == nil || msg.StatusCode != tc.status || IsUinafModelNotAllowed(msg.Error) != (tc.status == http.StatusForbidden) {
+					t.Errorf("%s: got %+v, want status %d", path, msg, tc.status)
+				}
+			}
+		})
+	}
+}
+
+func TestUinafProtocolProviderEligibility(t *testing.T) {
+	UseUinafClientProvidersForTest(t)
+	const model = "shared-protocol-model"
+	for _, provider := range []string{"gemini-interactions", "codex"} {
+		id := "protocol-parity-" + provider
+		registry.GetGlobalRegistry().RegisterClient(id, provider, []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	}
+	uinafClientProviderPolicy[uinafTestFingerprint("interactions-key")] = map[string]struct{}{"gemini-interactions": {}}
+	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, coreauth.NewManager(nil, nil, nil))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil)
+	c.Set("userApiKey", "interactions-key")
+	ctx := context.WithValue(t.Context(), "gin", c)
+	const protocol = "openai-speech"
+	body := []byte(`{}`)
+	_, _, ordinary := handler.ExecuteWithAuthManager(ctx, protocol, model, body, "")
+	_, _, errs := handler.ExecuteStreamWithAuthManager(ctx, protocol, model, body, "")
+	_, _, count := handler.ExecuteCountWithAuthManager(ctx, protocol, model, body, "")
+	for path, msg := range map[string]*interfaces.ErrorMessage{"ordinary": ordinary, "stream": <-errs, "count": count} {
+		if msg == nil || msg.StatusCode != http.StatusForbidden || !IsUinafModelNotAllowed(msg.Error) {
+			t.Errorf("%s: got %+v, want model_not_allowed", path, msg)
+		}
+	}
+	if target, ok := handler.ResolveExecutionPoolTarget(ctx, protocol, model, body); ok {
+		t.Errorf("unexpected retry pool: %v", target.Providers)
+	}
+	if target, ok := handler.ResolveExecutionPoolTarget(ctx, "claude", model, body); !ok || !slices.Equal(target.Providers, []string{"gemini-interactions"}) {
+		t.Errorf("eligible retry pool: %v, ok=%v", target.Providers, ok)
+	}
+
+	registry.GetGlobalRegistry().UnregisterClient("protocol-parity-codex")
+	_, _, ordinary = handler.ExecuteWithAuthManager(ctx, protocol, model, body, "")
+	_, _, errs = handler.ExecuteStreamWithAuthManager(ctx, protocol, model, body, "")
+	_, _, count = handler.ExecuteCountWithAuthManager(ctx, protocol, model, body, "")
+	for path, msg := range map[string]*interfaces.ErrorMessage{"ordinary": ordinary, "stream": <-errs, "count": count} {
+		if msg == nil || msg.StatusCode != http.StatusBadRequest || IsUinafModelNotAllowed(msg.Error) {
+			t.Errorf("%s: got %+v, want unsupported protocol", path, msg)
+		}
+	}
+	if _, ok := handler.ResolveExecutionPoolTarget(ctx, protocol, model, body); ok {
+		t.Error("unexpected retry target for unsupported protocol")
+	}
+}
+
 func TestUinafRetryPoolUsesClientProviders(t *testing.T) {
 	UseUinafClientProvidersForTest(t)
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, coreauth.NewManager(nil, nil, nil))

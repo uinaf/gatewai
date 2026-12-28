@@ -176,26 +176,51 @@ func uinafResolveAutoModel(ctx context.Context, modelName string) string {
 	return modelName
 }
 
-// Count, stream and retry selection must agree on the client's model and pool.
-// Non-streaming execution also checks image eligibility before applying the policy.
-func (h *BaseAPIHandler) uinafClientExecutionPool(ctx context.Context, protocol, model string, allowImage bool, route modelRouteDecision, opts modelExecutionOptions) ([]string, string, *interfaces.ErrorMessage) {
+// Apply the client policy only after protocol and any image checks, so a
+// provider that cannot handle the request never satisfies the allowlist.
+func (h *BaseAPIHandler) uinafProtocolProviders(ctx context.Context, protocol, model string, allowImage bool, route modelRouteDecision, opts modelExecutionOptions) ([]string, string, *interfaces.ErrorMessage) {
 	providers, normalized, errMsg := h.providersForExecution(uinafResolveAutoModel(ctx, model), model, allowImage, route, opts, ctx)
-	if errMsg != nil {
-		return nil, "", errMsg
-	}
-	providers, errMsg = uinafAllowedProviders(ctx, normalized, providers)
 	if errMsg != nil {
 		return nil, "", errMsg
 	}
 	return adjustExecutionProvidersForEntryProtocol(protocol, providers), normalized, nil
 }
 
-// uinafAllowedProviders drops the providers the calling client key may not use and
-// rejects the request with 403 when none remain.
+// Count and retry discovery use the upstream non-image pool.
+func (h *BaseAPIHandler) uinafClientExecutionPool(ctx context.Context, protocol, model string, route modelRouteDecision, opts modelExecutionOptions) ([]string, string, *interfaces.ErrorMessage) {
+	providers, normalized, errMsg := h.uinafProtocolProviders(ctx, protocol, model, false, route, opts)
+	if errMsg != nil {
+		return nil, "", errMsg
+	}
+	providers, errMsg = uinafAllowedProviders(ctx, normalized, providers)
+	return providers, normalized, errMsg
+}
+
+func (h *BaseAPIHandler) uinafExecutionProviders(ctx context.Context, protocol, model string, allowImage bool, route modelRouteDecision, opts modelExecutionOptions) ([]string, string, *interfaces.ErrorMessage) {
+	providers, normalized, errMsg := h.uinafProtocolProviders(ctx, protocol, model, allowImage, route, opts)
+	if errMsg != nil {
+		return nil, "", errMsg
+	}
+	explicitProvider := strings.TrimSpace(opts.ForcedProvider) != "" || strings.TrimSpace(route.Provider) != ""
+	providers, errMsg = filterExecutionProvidersForOpenAIImage(protocol, normalized, model, providers, explicitProvider)
+	if errMsg != nil {
+		return nil, "", errMsg
+	}
+	providers, errMsg = uinafAllowedProviders(ctx, normalized, providers)
+	return providers, normalized, errMsg
+}
+
+// Only reject a key with 403 if at least one provider could serve the request.
 func uinafAllowedProviders(ctx context.Context, model string, providers []string) ([]string, *interfaces.ErrorMessage) {
 	allowed, restricted := uinafContextProviders(ctx)
 	if !restricted {
 		return providers, nil
+	}
+	if len(providers) == 0 {
+		return nil, &interfaces.ErrorMessage{
+			StatusCode: http.StatusBadRequest,
+			Error:      fmt.Errorf("model %s has no provider for this protocol", model),
+		}
 	}
 	kept := make([]string, 0, len(providers))
 	for _, provider := range providers {

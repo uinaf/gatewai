@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
@@ -107,7 +106,7 @@ func (h *BaseAPIHandler) ResolveExecutionPoolTarget(ctx context.Context, handler
 	if routeDecision.ExecutorPluginID != "" {
 		return ExecutionPoolTarget{}, false
 	}
-	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, handlerType, modelName, false, routeDecision, execOptions)
+	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, handlerType, modelName, routeDecision, execOptions)
 	if errMsg != nil {
 		return ExecutionPoolTarget{}, false
 	}
@@ -525,15 +524,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	if routeDecision.ExecutorPluginID != "" {
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
-	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
-	if errMsg != nil {
-		errChan := make(chan *interfaces.ErrorMessage, 1)
-		errChan <- errMsg
-		close(errChan)
-		return nil, nil, errChan
-	}
-	explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
-	providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
+	providers, normalizedModel, errMsg := h.uinafExecutionProviders(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
 	if errMsg != nil {
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		errChan <- errMsg

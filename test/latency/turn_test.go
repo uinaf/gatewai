@@ -13,6 +13,7 @@ package latency
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"flag"
@@ -25,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -93,11 +95,22 @@ api-keys:
     - name: synthetic
       base-url: %q
       proxy-url: direct
-      models: [{name: gpt-5.4, alias: synthetic-model}]
+      models: [{name: gpt-5.4, alias: %s}]
       keys: [{api-key: synthetic-key}]
 `
 
 func measure(t *testing.T, binary string, lag time.Duration) sample {
+	for range 3 {
+		if s, collision := attempt(t, binary, lag); !collision {
+			return s
+		}
+		t.Log("child reported a busy port; discarding attempt")
+	}
+	t.Fatal("could not bind a loopback port in three attempts")
+	return sample{}
+}
+
+func attempt(t *testing.T, binary string, lag time.Duration) (sample, bool) {
 	// Version checks use the global proxy even with embedded model catalogs.
 	reject := httptest.NewServer(http.NotFoundHandler())
 	defer reject.Close()
@@ -137,10 +150,11 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 		t.Fatal(err)
 	}
 	addr := listener.Addr().(*net.TCPAddr)
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	cfg := fmt.Sprintf(config, addr.Port, reject.URL, upstream.URL)
+	defer func() { _ = listener.Close() }()
+	// Each child advertises its own alias so a competing listener cannot
+	// accidentally pass readiness, even in a concurrent benchmark.
+	model := "synthetic-" + strings.ToLower(rand.Text())
+	cfg := fmt.Sprintf(config, addr.Port, reject.URL, upstream.URL, model)
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +174,9 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 	}
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -169,6 +186,7 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 	go func() {
 		exitErr = cmd.Wait()
 		close(done)
+		cancel()
 	}()
 	defer func() {
 		cancel()
@@ -192,23 +210,32 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 	defer client.CloseIdleConnections()
 	for {
 		resp, err := client.Do(req)
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if errors.Is(err, syscall.ECONNREFUSED) && ctx.Err() == nil {
 			select {
 			case <-done:
-				t.Fatalf("server exited before readiness: %v", exitErr)
 			case <-time.After(time.Millisecond):
 				continue
 			}
 		}
-		if err != nil {
-			t.Fatal(err)
+		var body []byte
+		if err == nil {
+			body, err = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err == nil && resp.StatusCode == 200 && ojson.GetBytesNoCopy(body, `data.#(id=="`+model+`")`).Exists() {
+				break
+			}
 		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil || resp.StatusCode != 200 || !ojson.GetBytesNoCopy(body, `data.#(id=="synthetic-model")`).Exists() {
-			t.Fatalf("model readiness: %s %s (%v)", resp.Status, body, err)
+		// The CLI accepts a port, not an inherited listener. A conflicting
+		// process may answer before the child reports its bind failure.
+		select {
+		case <-done:
+			if bytes.Contains(logs.Bytes(), []byte(addr.String()+": bind: address already in use")) {
+				return sample{}, true
+			}
+			t.Fatalf("server exited before readiness: %v", exitErr)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("model readiness: %s (%v)", body, err)
 		}
-		break
 	}
 	s := sample{startup: time.Since(start)}
 	conn, _, err := (&websocket.Dialer{}).DialContext(ctx, "ws://"+addr.String()+"/v1/responses", header)
@@ -228,13 +255,13 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 		}
 		return msg
 	}
-	send(`{"type":"response.create","generate":false,"model":"synthetic-model","input":[]}`)
+	send(fmt.Sprintf(`{"type":"response.create","generate":false,"model":%q,"input":[]}`, model))
 	read("response.created")
 	id := ojson.GetBytesNoCopy(read("response.completed"), "response.id").String()
 	if id == "" || calls.Load() != 0 {
 		t.Fatal("expected local prewarm with a response ID")
 	}
-	request := fmt.Sprintf(`{"type":"response.create","model":"synthetic-model","previous_response_id":%q,"input":[{"role":"user","content":"synthetic-question"}]}`, id)
+	request := fmt.Sprintf(`{"type":"response.create","model":%q,"previous_response_id":%q,"input":[{"role":"user","content":"synthetic-question"}]}`, model, id)
 	turn := time.Now()
 	send(request)
 	read("response.created")
@@ -247,5 +274,5 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 		ojson.GetBytesNoCopy(result, "response.status").String() != "completed" {
 		t.Fatalf("invalid turn: calls=%d delta=%s result=%s", calls.Load(), delta, result)
 	}
-	return s
+	return s, false
 }

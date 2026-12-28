@@ -13,6 +13,7 @@ package latency
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -143,12 +144,20 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
+	fingerprint := sha256.Sum256([]byte("synthetic-client"))
+	policy := fmt.Sprintf(`{"clients":[{"fingerprint":"%x","providers":["codex"]}]}`, fingerprint[:8])
+	if err := os.WriteFile(filepath.Join(dir, "providers.json"), []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
 	// Bound the lifetime of the whole child, including a stalled turn.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second+lag)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--config", "config.yaml", "--local-model")
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir, "HTTP_PROXY=" + reject.URL, "HTTPS_PROXY=" + reject.URL}
+	cmd.Env = []string{
+		"HOME=" + dir, "TMPDIR=" + dir, "HTTP_PROXY=" + reject.URL, "HTTPS_PROXY=" + reject.URL,
+		"GATEWAI_CLIENT_PROVIDERS=providers.json",
+	}
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
 	start := time.Now()
@@ -174,6 +183,8 @@ data: {"type":"response.completed","response":{"id":"resp_test","status":"comple
 		t.Fatal(err)
 	}
 	req.Header = header
+	// Configured models register before listen. Retry only connection refusal;
+	// an incomplete first listing is a readiness failure.
 	client := &http.Client{
 		Transport:     &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

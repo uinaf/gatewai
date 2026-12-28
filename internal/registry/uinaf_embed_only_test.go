@@ -3,6 +3,8 @@ package registry
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -40,5 +42,52 @@ func TestUinafDefaultCatalogSourceIsEmbedded(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("catalog updater did not start")
+	}
+}
+
+func TestUinafOnDemandCatalogSources(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, data string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	invalid := write("invalid", "bad")
+	fallback := write("fallback", "default")
+	custom := write("custom", "custom")
+	defaults := []string{invalid, fallback}
+	var published string
+	u := &catalogUpdater{
+		fetchWithSource: catalogFetcherWithSource([]byte("embedded"), defaults, func(data []byte) error {
+			if string(data) == "bad" {
+				return errors.New("invalid catalog")
+			}
+			return nil
+		}),
+		publish: func(data []byte) ([]string, error) {
+			published = string(data)
+			return nil, nil
+		},
+	}
+	// Before startup, an SDK refresh uses the caller's fallback policy.
+	status, err := u.refreshOnDemand(t.Context(), "", defaults)
+	if err != nil || !status.Refreshed || status.Source != fallback || published != "default" {
+		t.Fatalf("default mirrors: %+v, %v, published %q", status, err, published)
+	}
+	status, err = u.refreshOnDemand(t.Context(), custom, defaults)
+	if err != nil || !status.Refreshed || status.Source != custom || published != "custom" {
+		t.Fatalf("custom source: %+v, %v, published %q", status, err, published)
+	}
+	status, err = u.refreshOnDemand(t.Context(), invalid, defaults)
+	if err == nil || status.Source != invalid || status.Refreshed || published != "custom" {
+		t.Fatalf("invalid override replaced the last good catalog: %+v, %v, published %q", status, err, published)
+	}
+	u.configure(t.Context(), "")
+	status, err = u.refreshOnDemand(t.Context(), custom, defaults)
+	if err != nil || !status.Skipped || status.Source != embeddedCatalogSource {
+		t.Fatalf("active embedded updater: %+v, %v", status, err)
 	}
 }

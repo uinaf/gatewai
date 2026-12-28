@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -23,13 +24,25 @@ func TestV8UsageQueue(t *testing.T) {
 	// The durable publisher binds its database during package initialization.
 	benchmark := os.Getenv("GATEWAI_QUEUE_BENCH") == "1"
 	if os.Getenv("GATEWAI_QUEUE_CHILD") != "1" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestV8UsageQueue$", "-test.v")
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestV8UsageQueue$", "-test.v")
 		cmd.Dir = t.TempDir()
 		cmd.Env = []string{
 			"GATEWAI_QUEUE_CHILD=1",
 			"GATEWAI_USAGE_DB=usage.db",
 			"MANAGEMENT_PASSWORD=synthetic",
 			"GATEWAI_QUEUE_BENCH=" + os.Getenv("GATEWAI_QUEUE_BENCH"),
+		}
+		// A test binary writes its counters to -test.gocoverdir.
+		if dir := os.Getenv("GOCOVERDIR"); dir != "" && testing.CoverMode() != "" {
+			absolute, err := filepath.Abs(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Args = append(cmd.Args, "-test.gocoverdir="+absolute)
 		}
 		output, err := cmd.CombinedOutput()
 		if err != nil {

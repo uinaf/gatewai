@@ -17,7 +17,7 @@ export const alertsView = (page: number, operator: string | null) =>
 	Effect.gen(function* () {
 		const host = yield* HostLabel;
 		const fetchedAt = new Date().toISOString();
-		const rules = yield* AlertRules;
+		const { rules, error } = yield* AlertRules;
 		const states = yield* readStates;
 		const { rows, total } = yield* listIncidents(page, ALERTS_PAGE_SIZE);
 		const collector = yield* readCollectorState;
@@ -73,16 +73,17 @@ export const alertsView = (page: number, operator: string | null) =>
 			incidents: rows.map((incident) => ({
 				...incident,
 				label: labelOf(incident),
-				retired: !rules.some((rule) => rule.id === incident.rule_id),
+				retired: !error && !rules.some((rule) => rule.id === incident.rule_id),
 			})),
 			total,
 			page,
-			error: rules.length === 0 ? "no rules loaded; set GATEWAI_ALERTS_FILE" : null,
+			error: error ?? (rules.length === 0 ? "no rules loaded; set GATEWAI_ALERTS_FILE" : null),
 		} satisfies AlertsView;
 	});
 
 export const firingCount = Effect.gen(function* () {
-	const ids = new Set((yield* AlertRules).map((rule) => rule.id));
+	const { rules, error } = yield* AlertRules;
+	const ids = new Set(rules.map((rule) => rule.id));
 	const states = yield* readStates;
-	return states.filter((s) => s.firing && ids.has(s.rule_id)).length;
+	return states.filter((s) => s.firing && (error || ids.has(s.rule_id))).length;
 });

@@ -22,6 +22,12 @@ const decodeStates = Schema.decodeUnknownEffect(Schema.Array(AlertState));
 const encodeReading = Schema.encodeSync(Schema.fromJsonString(Reading));
 const PENDING = encodeReading({ _tag: "Pending" });
 
+export const markCredentialsUnavailable = Effect.gen(function* () {
+	const sql = yield* SqlClient.SqlClient;
+	yield* sql`UPDATE alert_state SET reading = ${PENDING}, detail = 'management unavailable'
+		WHERE credential IS NOT NULL AND reading <> ${PENDING}`;
+});
+
 export const readStates = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient;
 	return yield* decodeStates(yield* sql`SELECT * FROM alert_state ORDER BY rule_id, subject`);

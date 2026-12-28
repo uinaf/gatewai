@@ -221,43 +221,28 @@ export const evaluate = (
 					case "remaining": {
 						const window = credential.quota.windows.find((w) => w.label === rule.window);
 						const before = wasFiring(rule.id, subject);
-						if (!window)
-							return before
-								? [
-										{
-											condition: {
-												ruleId: rule.id,
-												subject,
-												credential,
-												what: `${rule.window} unavailable`,
-												detail: `${rule.window} unavailable, awaiting a fresh reading on ${credential.label}`,
-												reading: { _tag: "Pending" },
-												remaining: null,
-											},
-											firing: true,
-										},
-									]
-								: [];
-						const remaining = 100 - window.usedPercent;
 						const stale =
-							window.resetsAt !== null &&
-							Date.parse(window.resetsAt) <= Date.parse(observation.now);
-						if (stale)
+							window?.resetsAt != null &&
+							!(Date.parse(window.resetsAt) > Date.parse(observation.now));
+						if (!window || stale) {
+							const what = `${rule.window} ${stale ? "reset" : "unavailable"}`;
 							return [
 								{
 									condition: {
 										ruleId: rule.id,
 										subject,
 										credential,
-										what: `${rule.window} reset`,
-										detail: `${rule.window} reset, awaiting a fresh reading on ${credential.label}`,
+										what,
+										detail: `${what}, awaiting a fresh reading on ${credential.label}`,
 										reading: { _tag: "Pending" },
 										remaining: null,
-										resetsAt: window.resetsAt,
+										resetsAt: window?.resetsAt ?? null,
 									},
 									firing: before,
 								},
 							];
+						}
+						const remaining = 100 - window.usedPercent;
 						const firing = before
 							? remaining < rule.remainingBelow + CLEAR_MARGIN
 							: remaining < rule.remainingBelow;

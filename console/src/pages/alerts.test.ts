@@ -106,6 +106,21 @@ test("the firing alert leads and links to its account, then recovery moves it in
 		),
 	));
 
+test("the alert configuration error stays visible beside working rules", () =>
+	Effect.runPromise(
+		Effect.scoped(
+			Effect.map(render(), (scene) => {
+				const error = "GATEWAI_ALERTS_FILE: check fields and duplicate IDs at rule positions 2";
+				scene
+					.loaded("alerts", { ...view, error })
+					.expect(Locator.text(error))
+					.toExist()
+					.expect(Locator.className("tile-firing"))
+					.toExist();
+			}),
+		),
+	));
+
 test("missing and reset readings never report a healthy state", () =>
 	Effect.runPromise(
 		Effect.scoped(

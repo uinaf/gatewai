@@ -10,6 +10,7 @@ import {
 	type AlertState,
 	applyCondition,
 	clearMissing,
+	markCredentialsUnavailable,
 	readStates,
 	rekeySubjects,
 } from "#/server/alerts/store";
@@ -66,10 +67,11 @@ const notices = (
 export const runAlerts = (pools: Pools | null, now: string) =>
 	Effect.gen(function* () {
 		const sql = yield* SqlClient.SqlClient;
-		const rules = yield* AlertRules;
+		const { rules, error } = yield* AlertRules;
 		if (rules.length === 0) return { fired: 0, cleared: 0 };
 		const subjects = subjectsOf(pools?.credentials ?? []);
 		if (pools) yield* rekeySubjects(subjects, now);
+		else yield* markCredentialsUnavailable;
 		const states = yield* readStates;
 		const collector = yield* readCollectorState;
 		const firing = new Map(
@@ -112,7 +114,12 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 		);
 		const drafts: Array<Draft> = [];
 		const seen = new Set<string>();
+		const complete = new Map<string, boolean>();
 		for (const { condition, firing } of results) {
+			complete.set(
+				condition.ruleId,
+				condition.reading._tag !== "Pending" && complete.get(condition.ruleId) !== false,
+			);
 			seen.add(`${condition.ruleId}\u0000${condition.subject}`);
 			const rule = ruleById.get(condition.ruleId);
 			if (!rule) continue;
@@ -139,12 +146,10 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 			});
 		}
 		if (pools) {
-			const present = new Set(subjects.values());
-			for (const state of states) {
-				if (!state.firing || present.has(state.subject)) continue;
-				const rule = ruleById.get(state.rule_id);
-				if (rule?.kind === "exhaustion" || rule?.kind === "unused")
-					seen.add(`${state.rule_id}\u0000${state.subject}`);
+			if (error) {
+				for (const state of states) {
+					if (!ruleById.has(state.rule_id)) seen.add(`${state.rule_id}\u0000${state.subject}`);
+				}
 			}
 			const removed = yield* clearMissing(seen, now);
 			const known = new Map(
@@ -170,10 +175,11 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 				});
 			}
 		}
-		for (const rule of rules) {
-			if (!rule.heartbeat) continue;
+		for (const rule of applicable) {
+			if (!rule.heartbeat || !complete.has(rule.id)) continue;
 			const firingRows = yield* sql<{ detail: string | null }>`
 				SELECT detail FROM alert_state WHERE rule_id = ${rule.id} AND firing = 1`;
+			if (!firingRows.length && !complete.get(rule.id)) continue;
 			const detail =
 				firingRows
 					.map((row) => row.detail)

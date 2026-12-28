@@ -107,15 +107,27 @@ export const UsageRecord = Schema.Struct({
 });
 export type UsageRecord = typeof UsageRecord.Type;
 
-const Delivery = Schema.Struct({
+const Timestamp = Schema.String.check(
+	Schema.makeFilter((value) => Number.isFinite(Date.parse(value))),
+);
+export const Delivery = Schema.Struct({
 	...UsageRecord.fields,
+	timestamp: Timestamp,
 	request_id: Schema.String.check(Schema.isUUID()),
 	client_hash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
 export type Delivery = typeof Delivery.Type;
+export const QueueStatus = Schema.Struct({
+	depth: Schema.Natural,
+	oldest_at: Schema.NullOr(Timestamp),
+	lost: Schema.Natural,
+	blocked: Schema.Boolean,
+});
+export type QueueStatus = typeof QueueStatus.Type;
 const PendingUsage = Schema.Struct({
-	records: Schema.Array(Delivery),
+	records: Schema.Array(Schema.Unknown),
 	storage_error: Schema.Boolean,
+	queue: Schema.optionalKey(QueueStatus),
 });
 export const UsageQueue = Schema.Union([PendingUsage, Schema.Array(Schema.Unknown)]);
 

@@ -67,6 +67,7 @@ export const ledgerView = (query: LedgerQuery, operator: string | null) =>
 				.filter((account) => account.archived)
 				.map(({ name, label, provider }) => ({ name, label, provider })),
 			selected: chosen ? yield* accountBurn(chosen, now, query.preset, "cycles") : null,
-			error: state.lastError,
+			queue: state.queue,
+			error: state.lastError ?? (state.storageError ? "gateway usage storage failed" : null),
 		} satisfies LedgerView;
 	});

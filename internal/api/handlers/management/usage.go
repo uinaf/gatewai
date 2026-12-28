@@ -40,7 +40,20 @@ func (h *Handler) GetUsageQueue(c *gin.Context) {
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, redisqueue.Durable.Read(count))
+		batch := redisqueue.Durable.Read(count)
+		body, err := json.Marshal(batch)
+		// Marshal validates raw records. Keep malformed bytes out of the response.
+		if err != nil && batch.Queue != nil {
+			batch.Queue.Blocked = true
+			batch.StorageError = true
+			batch.Records = batch.Records[:0]
+			body, err = json.Marshal(batch)
+		}
+		if err != nil {
+			c.AbortWithStatus(http.StatusInternalServerError)
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 		return
 	}
 	items := redisqueue.PopOldest(count)

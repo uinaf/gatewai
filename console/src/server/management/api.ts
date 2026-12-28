@@ -56,10 +56,11 @@ import { XAI_BILLING_URL, XAI_HEADERS, XaiBilling, withXaiBilling } from "#/serv
 import {
 	ApiKeys,
 	AuthFiles,
-	type Delivery,
+	Delivery,
 	LatestVersion,
 	PatchFieldsResponse,
 	ProxyConfig,
+	QueueStatus,
 	ResetQuotaResponse,
 	UsageQueue,
 	UsageRecord,
@@ -78,11 +79,13 @@ const decodeClaudeUsage = Schema.decodeUnknownOption(ClaudeUsage);
 const decodeClaudeProfile = Schema.decodeUnknownOption(ClaudeProfile);
 
 const decodeUsageRecord = Schema.decodeUnknownResult(UsageRecord);
+const decodeDeliveries = Schema.decodeUnknownOption(Schema.Array(Delivery));
 
 export class ManagementError extends Schema.TaggedError<ManagementError>()("ManagementError", {
 	reason: Schema.Literals(["unreachable", "unauthorized", "status", "mismatch"]),
 	message: Schema.String,
 	cause: Schema.Defect(),
+	blockedQueue: Schema.optionalKey(Schema.NullOr(QueueStatus)),
 }) {}
 
 const BaseUrl = Config.String("GATEWAI_MANAGEMENT_URL").pipe(
@@ -193,6 +196,7 @@ type UsageBatch =
 			readonly kind: "durable";
 			readonly records: ReadonlyArray<Delivery>;
 			readonly storageError: boolean;
+			readonly queue: QueueStatus | null;
 			readonly acknowledge: Effect.Effect<void, ManagementError>;
 	  };
 
@@ -266,12 +270,30 @@ export class ManagementApi extends Context.Service<
 						})
 						.pipe(
 							decodeWith(UsageQueue),
-							Effect.flatMap((records): Effect.Effect<UsageBatch> => {
+							Effect.flatMap((records): Effect.Effect<UsageBatch, ManagementError> => {
 								if ("records" in records) {
-									const ids = records.records.map((record) => record.request_id);
+									const decoded = decodeDeliveries(records.records);
+									const queue = records.queue ?? null;
+									const ids =
+										decoded._tag === "Some" ? decoded.value.map((record) => record.request_id) : [];
+									if (
+										queue?.blocked ||
+										decoded._tag === "None" ||
+										ids.length > count ||
+										new Set(ids).size !== ids.length
+									)
+										return Effect.fail(
+											new ManagementError({
+												reason: "mismatch",
+												message: "usage batch blocked: invalid records retained on gateway",
+												cause: null,
+												blockedQueue: queue,
+											}),
+										);
 									return Effect.succeed({
 										kind: "durable",
-										records: records.records,
+										records: decoded.value,
+										queue,
 										storageError: records.storage_error,
 										acknowledge:
 											ids.length === 0

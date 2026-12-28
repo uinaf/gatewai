@@ -76,6 +76,20 @@ any member is present. Annual prices count as one twelfth per month.
 Update explicit renewal dates after payment. Past dates become unknown.
 Provider estimates assume monthly billing. Quota resets never imply a payment.
 
+### Usage delivery
+
+Ledger and `/healthz` show the last durable queue read, before acknowledgement.
+Depth includes the returned batch. Oldest age counts from enqueue time.
+The loss count tracks failed publishes since queue creation or upgrade.
+During a storage outage, counts stay in memory until a successful flush.
+Restarting before that flush loses those increments.
+
+Every five seconds the collector can drain up to four batches of 500 when
+the gateway reports more waiting. A failed write or acknowledgement stops
+the pass. A malformed batch stays on the gateway and blocks delivery.
+Preserve both databases and investigate the producer before resuming.
+Older gateways without queue metrics continue one batch per pass.
+
 ## Develop
 
 Use Node 26 and the pnpm version in `package.json`. Run `lefthook install`

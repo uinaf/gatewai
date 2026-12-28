@@ -13,6 +13,8 @@ export interface Health {
 		readonly lastPopAt: string | null;
 		readonly lagSeconds: number | null;
 		readonly rowsWritten: number;
+		readonly queue: { depth: number; lost: number; oldestSeconds: number | null } | null;
+		readonly blocked: boolean;
 		readonly lastSnapshotAt: string | null;
 		readonly lastError: string | null;
 		readonly usageReads: ReadonlyArray<UsageRead>;
@@ -49,8 +51,11 @@ export const health: Effect.Effect<Health, never, SqlClient.SqlClient> = Effect.
 						? Math.max(0, Math.round((Date.now() - Date.parse(state.lastPopAt)) / 1000))
 						: null,
 					rowsWritten: state.rowsWritten,
+					queue: state.queue,
+					blocked: state.blocked,
 					lastSnapshotAt: state.lastSnapshotAt,
-					lastError: state.storageError ? "gateway usage storage failed" : state.lastError,
+					lastError:
+						state.storageError && !state.blocked ? "gateway usage storage failed" : state.lastError,
 					usageReads: state.usageReads,
 				}
 			: null,

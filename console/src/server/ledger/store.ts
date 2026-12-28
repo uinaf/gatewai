@@ -6,7 +6,7 @@ import { SqlClient } from "effect/sql";
 import { type ClientLabels, hashKey } from "#/server/ledger/clients";
 import type { Credential } from "#/server/management/credential";
 import { UsageRead } from "#/server/management/live-read";
-import type { Delivery, UsageRecord } from "#/server/management/schema";
+import { type Delivery, QueueStatus, type UsageRecord } from "#/server/management/schema";
 import { failureReason } from "#/server/management/status";
 
 const RAW_RETENTION_DAYS = 90;
@@ -239,6 +239,7 @@ const usageReadsOf = (value: string | undefined): Effect.Effect<ReadonlyArray<Us
 			)
 		: Effect.succeed([]);
 
+const decodeQueue = Schema.decodeUnknownOption(Schema.fromJsonString(QueueStatus));
 export const readCollectorState = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient;
 	const rows = yield* sql<{ key: string; value: string }>`SELECT key, value FROM collector_state`;
@@ -252,14 +253,31 @@ export const readCollectorState = Effect.gen(function* () {
 		}))
 		.sort((a, b) => b.at.localeCompare(a.at));
 	const latest = errors[0];
+	const snapshot = decodeQueue(map.get("usage_queue"));
+	const queue = snapshot._tag === "Some" ? snapshot.value : null;
+	const blocked = map.has("usage_blocked");
 	return {
+		queue: queue
+			? {
+					depth: queue.depth,
+					lost: queue.lost,
+					oldestSeconds: queue.oldest_at
+						? Math.max(0, Math.floor((Date.now() - Date.parse(queue.oldest_at)) / 1000))
+						: null,
+				}
+			: null,
+		blocked,
 		lastPopAt: map.get("last_pop_at") ?? null,
 		lastPopCount: Number(map.get("last_pop_count") ?? 0),
 		storageError: map.get("usage_storage_error") === "1",
 		rowsWritten: Number(map.get("rows_written") ?? 0),
 		lastSnapshotAt: map.get("last_snapshot_at") ?? null,
 		startedAt: map.get("started_at") ?? null,
-		lastError: latest ? `${latest.stage}: ${latest.value}` : null,
+		lastError: blocked
+			? "usage batch blocked: invalid records retained on gateway"
+			: latest
+				? `${latest.stage}: ${latest.value}`
+				: null,
 		lastErrorAt: latest?.at || null,
 		usageReads: yield* usageReadsOf(map.get("usage_reads")),
 	};

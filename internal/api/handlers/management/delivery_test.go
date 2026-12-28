@@ -2,7 +2,6 @@ package management
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,9 +9,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	usage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestUsageDelivery(t *testing.T) {
@@ -21,7 +22,21 @@ func TestUsageDelivery(t *testing.T) {
 	if stage == "" {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "usage.db")
-		for _, step := range []string{"publish", "recover", "unavailable"} {
+		for _, step := range []string{"publish", "recover", "corrupt", "unavailable"} {
+			if step == "corrupt" {
+				db, err := bolt.Open(path, 0600, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = db.Update(func(tx *bolt.Tx) error {
+					b := tx.Bucket([]byte("pending"))
+					k, v := b.Cursor().First()
+					return b.Put(k, append(bytes.Clone(v), '!'))
+				})
+				if errClose := db.Close(); errClose != nil || err != nil {
+					t.Fatal(err, errClose)
+				}
+			}
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestUsageDelivery$")
 			target := path
 			if step == "unavailable" {
@@ -72,6 +87,15 @@ func TestUsageDelivery(t *testing.T) {
 	}
 	if request(nil, "").Code != 409 {
 		t.Fatal("legacy reader consumed queue")
+	}
+	if stage == "corrupt" {
+		for range 2 {
+			var batch redisqueue.Batch
+			if err := json.Unmarshal(request(nil, "1").Body.Bytes(), &batch); err != nil || batch.Queue == nil || !batch.Queue.Blocked || batch.Queue.Depth != 1 || len(batch.Records) != 0 {
+				t.Fatal("corrupt delivery must stay blocked", err)
+			}
+		}
+		return
 	}
 	read := func() []string {
 		var batch struct {

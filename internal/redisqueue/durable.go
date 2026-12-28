@@ -3,7 +3,6 @@ package redisqueue
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -11,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
 	"github.com/google/uuid"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
@@ -26,10 +27,11 @@ func init() {
 }
 
 type deliveryQueue struct {
-	path     string
-	mu       sync.Mutex
-	db       *bolt.DB
-	failedAt atomic.Int64
+	path      string
+	mu        sync.Mutex
+	db        *bolt.DB
+	failedAt  atomic.Int64
+	unflushed atomic.Uint64
 }
 
 func openQueue(path string) *deliveryQueue {
@@ -60,12 +62,48 @@ func (q *deliveryQueue) failed() {
 }
 
 var pending = []byte("pending")
+var losses = []byte("losses")
+
+// A failed read or acknowledgement leaves the event replayable. Only a failed
+// publish loses a record. Keep the count in memory until the DB accepts it.
+func (q *deliveryQueue) flushLosses(db *bolt.DB) error {
+	if q.unflushed.Load() == 0 {
+		return nil
+	}
+	var n uint64
+	err := db.Update(func(tx *bolt.Tx) error {
+		n = q.unflushed.Swap(0)
+		b, err := tx.CreateBucketIfNotExists(losses)
+		if err != nil {
+			return err
+		}
+		return b.SetSequence(b.Sequence() + n)
+	})
+	if err != nil {
+		q.unflushed.Add(n)
+	}
+	return err
+}
 
 func (q *deliveryQueue) publish(detail requestDetail, tokens coreusage.TokenBreakdown, provider, model, effort, tier, key string) {
 	defer func() {
 		if recover() != nil {
 			q.failed()
 		}
+	}()
+	db, err := q.database()
+	if err != nil {
+		q.failed()
+		q.unflushed.Add(1)
+		return
+	}
+	stored := false
+	defer func() {
+		if !stored {
+			q.unflushed.Add(1)
+			q.failed()
+		}
+		_ = q.flushLosses(db)
 	}()
 	sum := sha256.Sum256([]byte(key))
 	clean := func(text string) string {
@@ -76,7 +114,6 @@ func (q *deliveryQueue) publish(detail requestDetail, tokens coreusage.TokenBrea
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		q.failed()
 		return
 	}
 	payload, err := json.Marshal(map[string]any{
@@ -88,12 +125,6 @@ func (q *deliveryQueue) publish(detail requestDetail, tokens coreusage.TokenBrea
 		"fail": map[string]any{"status_code": detail.Fail.StatusCode, "body": clean(detail.Fail.Code)},
 	})
 	if err != nil || len(payload) > 16384 {
-		q.failed()
-		return
-	}
-	db, err := q.database()
-	if err != nil {
-		q.failed()
 		return
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
@@ -109,27 +140,51 @@ func (q *deliveryQueue) publish(detail requestDetail, tokens coreusage.TokenBrea
 		}
 		return b.Put(id[:], payload)
 	})
-	if err != nil {
-		q.failed()
-	}
+	stored = err == nil
+}
+
+type QueueStatus struct {
+	Depth    uint64     `json:"depth"`
+	OldestAt *time.Time `json:"oldest_at"`
+	Lost     uint64     `json:"lost"`
+	Blocked  bool       `json:"blocked"`
 }
 
 type Batch struct {
 	Records      []json.RawMessage `json:"records"`
 	StorageError bool              `json:"storage_error"`
+	Queue        *QueueStatus      `json:"queue,omitempty"`
 }
 
 func (q *deliveryQueue) Read(count int) Batch {
 	batch := Batch{Records: []json.RawMessage{}}
 	db, err := q.database()
 	if err == nil {
+		if q.flushLosses(db) != nil {
+			q.failed()
+		}
 		err = db.View(func(tx *bolt.Tx) error {
+			batch.Queue = &QueueStatus{Lost: q.unflushed.Load()}
+			if l := tx.Bucket(losses); l != nil {
+				batch.Queue.Lost += l.Sequence()
+			}
 			b := tx.Bucket(pending)
 			if b == nil {
 				return nil
 			}
+			batch.Queue.Depth = b.Sequence()
 			c := b.Cursor()
 			for k, v := c.First(); k != nil && len(batch.Records) < min(count, 500); k, v = c.Next() {
+				id, err := uuid.FromBytes(k)
+				if len(batch.Records) == 0 && id.Version() == 7 {
+					oldest := time.Unix(id.Time().UnixTime()).UTC()
+					batch.Queue.OldestAt = &oldest
+				}
+				if err != nil || ojson.GetBytesNoCopy(v, "request_id").String() != id.String() {
+					batch.Records = batch.Records[:0]
+					batch.Queue.Blocked = true
+					return nil
+				}
 				batch.Records = append(batch.Records, append(json.RawMessage(nil), v...))
 			}
 			return nil
@@ -138,7 +193,7 @@ func (q *deliveryQueue) Read(count int) Batch {
 	if err != nil {
 		q.failed()
 	}
-	batch.StorageError = time.Now().Unix()-q.failedAt.Load() < 900
+	batch.StorageError = time.Now().Unix()-q.failedAt.Load() < 900 || (batch.Queue != nil && batch.Queue.Blocked)
 	return batch
 }
 

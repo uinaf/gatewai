@@ -2,12 +2,96 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
+
+type taggedStreamFailure struct {
+	customStatusError
+}
+
+func (taggedStreamFailure) ErrorCode() string { return ErrorCodeTransientTransport }
+
+type markedAIStudioFailure struct{ taggedStreamFailure }
+
+func (markedAIStudioFailure) IsAIStudioMalformedFunctionCall() bool { return true }
+
+func TestCanceledStreamAIStudioMalformedFunctionCall(t *testing.T) {
+	const payload = `{"type":"error","error":{"type":"api_error","message":"Gemini response finished with MALFORMED_FUNCTION_CALL"}}`
+	tagged := taggedStreamFailure{customStatusError{code: http.StatusBadGateway, msg: payload}}
+	marked := markedAIStudioFailure{tagged}
+	reworded := markedAIStudioFailure{taggedStreamFailure{customStatusError{code: 502, msg: "different wording"}}}
+	t.Run("canceled bootstrap", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		hook := &deliveryReconcileResultHook{results: make(chan Result, 2)}
+		manager := NewManager(nil, nil, hook)
+		auth := &Auth{ID: "canceled-aistudio-bootstrap", Provider: "aistudio", Status: StatusActive}
+		registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: "bootstrap-model"}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+		if _, err := manager.Register(ctx, auth); err != nil {
+			t.Fatal(err)
+		}
+		manager.RegisterExecutor(&customStreamMockExecutor{
+			identifier: auth.Provider,
+			streamFn: func(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+				chunks := make(chan cliproxyexecutor.StreamChunk, 2)
+				chunks <- cliproxyexecutor.StreamChunk{Err: marked}
+				chunks <- cliproxyexecutor.StreamChunk{Err: marked}
+				close(chunks)
+				cancel()
+				return &cliproxyexecutor.StreamResult{Chunks: chunks}, nil
+			},
+		})
+		_, err := manager.ExecuteStream(ctx, []string{auth.Provider}, cliproxyexecutor.Request{Model: "bootstrap-model"}, cliproxyexecutor.Options{Stream: true})
+		if !errors.Is(err, context.Canceled) || len(hook.results) != 0 {
+			t.Fatalf("bootstrap error = %v, results = %d; want cancellation without results", err, len(hook.results))
+		}
+	})
+	for _, tc := range []struct {
+		name, provider string
+		err            error
+		want           int
+	}{
+		{"confirmed", "aistudio", marked, 1},
+		{"wrapped and reworded", "aistudio", fmt.Errorf("stream: %w", reworded), 1},
+		{"other provider", "gemini", marked, 0},
+		{"untagged", "aistudio", tagged.customStatusError, 0},
+		{"same text without marker", "aistudio", tagged, 0},
+		{"other status", "aistudio", markedAIStudioFailure{taggedStreamFailure{customStatusError{code: 503, msg: payload}}}, 0},
+		{"other transient error", "aistudio", taggedStreamFailure{customStatusError{code: 502, msg: `{"type":"error","error":{"type":"api_error","message":"Gemini response finished with MALFORMED_RESPONSE"}}`}}, 0},
+		{"plain cancellation", "aistudio", context.Canceled, 0},
+		{"deadline", "aistudio", context.DeadlineExceeded, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := &deliveryReconcileResultHook{results: make(chan Result, 2)}
+			manager := NewManager(nil, nil, hook)
+			auth := &Auth{ID: "canceled-stream", Provider: tc.provider, Status: StatusActive}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			// A ready error takes the direct receive path even after cancellation.
+			// A repeated terminal error in the drain must not count twice.
+			remaining := make(chan cliproxyexecutor.StreamChunk, 2)
+			remaining <- cliproxyexecutor.StreamChunk{Err: tc.err}
+			remaining <- cliproxyexecutor.StreamChunk{Err: tc.err}
+			close(remaining)
+			res := manager.wrapStreamResult(ctx, auth, tc.provider, "model", "model", nil, nil, remaining, OAuthModelAliasResult{}, true, cliproxyexecutor.Options{Stream: true}, 1)
+			if _, ok := <-res.Chunks; ok {
+				t.Fatal("forwarded a chunk after cancellation")
+			}
+			if got := len(hook.results); got != tc.want {
+				t.Fatalf("result count = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
 
 type deliveryReconcileResultHook struct {
 	NoopHook

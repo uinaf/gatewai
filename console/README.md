@@ -1,4 +1,4 @@
-# Gatewai web UI
+# gatewai web UI
 
 Run one console beside each [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
 gateway to track quota, how fast each account uses it, and incidents.

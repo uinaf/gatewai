@@ -99,7 +99,7 @@ export const Shell = <
 					.attr("href", AppRoute.Pools.href())
 					.children(
 						h.img.attrs({
-							src: "/gatewai.svg",
+							src: "/uinaf-computer.png",
 							alt: "",
 							width: "20",
 							height: "20",

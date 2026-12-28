@@ -68,9 +68,13 @@ test("a rejected SQLite transaction keeps every delivery for the next poll", asy
 		expect((yield* Effect.exit(popOnce))._tag).toBe("Failure");
 		expect(acks).toEqual([]);
 		expect(pending).toHaveLength(2);
+		expect((yield* readCollectorState).queue).toMatchObject({ depth: 2, lost: 3 });
 		expect(yield* sql`SELECT count(*) AS n FROM usage_receipts`).toEqual([{ n: 0 }]);
 		yield* sql`DROP TRIGGER reject`;
 		yield* popOnce;
+		expect(acks).toEqual([2]);
+		yield* popOnce;
+		expect((yield* readCollectorState).queue).toEqual({ depth: 0, lost: 3, oldestSeconds: null });
 		expect(acks).toEqual([2]);
 	}).pipe(Effect.provide(layer), Effect.runPromise);
 });

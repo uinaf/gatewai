@@ -10,6 +10,7 @@ import {
 	insertRequests,
 	pruneRequests,
 	recordQuotaSnapshot,
+	recordQueue,
 	rollupSince,
 	storeDeliveries,
 	toRow,
@@ -19,7 +20,6 @@ import {
 import { ManagementApi } from "#/server/management/api";
 import type { Pools } from "#/server/management/credential";
 import type { UsageRead } from "#/server/management/live-read";
-import type { QueueStatus } from "#/server/management/schema";
 import { PriorityPins, PriorityProviders, planPriorities } from "#/server/management/priority";
 
 const POP_EVERY = Duration.seconds(5);
@@ -40,13 +40,6 @@ const noteError = (stage: string, message: string) =>
 const clearError = (stage: string) =>
 	writeCollectorState({ [`error:${stage}`]: null, [`error_at:${stage}`]: null });
 
-const recordQueue = (queue: QueueStatus | null, blocked: boolean, storageError: boolean) =>
-	writeCollectorState({
-		usage_queue: queue ? JSON.stringify(queue) : null,
-		usage_blocked: blocked ? 1 : null,
-		usage_storage_error: storageError ? 1 : null,
-	});
-
 const collectBatch = Effect.gen(function* () {
 	const api = yield* ManagementApi;
 	const registry = yield* ClientRegistry;
@@ -62,8 +55,11 @@ const collectBatch = Effect.gen(function* () {
 	const receivedAt = now();
 	let written: number;
 	if (batch.kind === "durable") {
-		yield* recordQueue(batch.queue, false, batch.storageError);
-		written = yield* storeDeliveries(batch.records, registry, receivedAt);
+		written = yield* storeDeliveries(batch.records, registry, receivedAt, batch).pipe(
+			Effect.tapError(() =>
+				recordQueue(batch.queue, false, batch.storageError).pipe(Effect.ignore),
+			),
+		);
 		yield* batch.acknowledge;
 	} else {
 		const rows = batch.records.map((record) => toRow(record, receivedAt));

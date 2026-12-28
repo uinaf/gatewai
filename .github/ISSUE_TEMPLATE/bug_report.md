@@ -1,44 +1,16 @@
 ---
 name: Bug report
-about: Create a report to help us improve
-title: ''
-labels: ''
-assignees: ''
-
+about: Report a problem with the gatewai proxy, SDK or console
 ---
 
-**Is it a request payload issue?**
-[  ] Yes, this is a request payload issue. I am using a client/cURL to send a request payload, but I received an unexpected error.
-[  ] No, it's another issue.
+This report is public. Use synthetic prompts and placeholders. Remove keys,
+cookies, account names, private URLs and identifying details from screenshots.
+Keep raw logs, configuration and credential files out of the report.
 
-**If it's a request payload issue, you MUST know**
-Our team doesn't have any GODs or ORACLEs or MIND READERs. Please make sure to attach the request log or curl payload.
+**What happened?** Include the expected result and the error or HTTP status.
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+**How can we reproduce it?** Give the shortest steps. For a request, include
+the route, model, provider and whether you used streaming or WebSockets.
 
-**CLI Type**
-What type of CLI account do you use?  (gemini, codex, claude code or openai-compatibility)
-
-**Model Name**
-What model are you using? (example: gemini-2.5-pro, claude-sonnet-4-20250514, gpt-5, etc.)
-
-**LLM Client**
-What LLM Client are you using? (example: roo-code, cline, claude code, etc.)
-
-**Request Information**
-The best way is to paste the cURL command of the HTTP request here.
-Alternatively, you can set `request-log: true` in the `config.yaml` file and then upload the detailed log file.
-
-**Expected behavior**
-A clear and concise description of what you expected to happen.
-
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
-
-**OS Type**
- - OS: [e.g. macOS]
- - Version [e.g. 15.6.0]
-
-**Additional context**
-Add any other context about the problem here.
+**Where did it happen?** Include the gatewai commit, OS and client or browser
+version. If you also tried upstream CLIProxyAPI, include that version and result.

@@ -1,14 +1,19 @@
-# gatewai web UI
+# uinaf/gatewai console
 
-Run one console beside each [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-gateway to track quota, how fast each account uses it, and incidents.
+Run one collector per [gatewai](../README.md) proxy. A second collector can
+take usage events before the first one reads them.
 
 ## Run
 
-Build from `console/` on Linux. Give UID 1000 write access to `/data` for SQLite.
-The console has no login. Keep it on loopback behind operator authentication.
-Put the proxy's management key in `/etc/gatewai/management-key`, readable by
-UID 1000. The default management URL is `http://127.0.0.1:8317/v0/management`.
+In the proxy's [configuration](../config.example.yaml), set `management.secret-key`
+to a separate key, leave `management.allow-remote` off and enable
+`observability.usage.usage-statistics-enabled` for the ledger. Save the original
+key in `/etc/gatewai/management-key` before starting the proxy. The proxy
+hashes it in the config file. Give UID 1000 read access to the key file.
+
+Run these commands from `console/` on the same Linux host. The console
+connects to `http://127.0.0.1:8317/v0/management`. Keep `HOST=127.0.0.1`:
+the console has no login and the image otherwise listens on all interfaces.
 
 ```bash
 docker build -t gatewai-console:local .
@@ -21,20 +26,19 @@ docker run --rm --network host --read-only --tmpfs /tmp \
   gatewai-console:local
 ```
 
-- With host networking, set `HOST=127.0.0.1`. The image defaults to `0.0.0.0:8080`.
-- If the gateway sets `GATEWAI_USAGE_DB`, preserve the database and delivery
-  receipts across restarts. Legacy gateways delete events on read.
-- See [settings](.env.example) and [alert rules](alerts.example.json).
-- `GATEWAI_CLIENTS_FILE` names client keys in stored requests.
-- `GET /healthz` reports collector and usage-read health. A failing usage read
-  shows there as a `usage` error while the quota keeps its last good value.
+Open [the console](http://127.0.0.1:8080). If the ledger stays empty,
+check [collector health](http://127.0.0.1:8080/healthz) for a `usage` error.
+Quota can still show the last successful reading.
+
+Keep `/data` writable by UID 1000. Preserve it across upgrades: SQLite
+stores usage history and delivery receipts there. If you set `GATEWAI_USAGE_DB`
+on the proxy, preserve that queue file too. Legacy queues consume events on read.
+See [settings](.env.example) for client labels and other options.
 
 ## Quota history and alerts
 
-The collector saves changes and samples unchanged provider observations
-every ten minutes. A gap over 30 minutes breaks the trend. Forecasts use
-up to 24 hours since the last gap or reset. Allow at least two hours of
-readings. Weekly comparisons cover the last five weeks.
+Allow at least two hours of readings for a forecast. A reset or a gap
+longer than 30 minutes starts a new trend.
 
 Enable the sample `exhaustion` or `unused` rules explicitly in your
 [alerts file](alerts.example.json). Set `leadMinutes` for early warnings.

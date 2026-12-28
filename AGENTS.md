@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Go 1.26+ proxy server providing OpenAI/Gemini/Claude/Codex compatible APIs with OAuth and round-robin load balancing.
+gatewai is a fork of CLIProxyAPI with a web UI. Use the Go version in [go.mod](go.mod).
 
 ## Repository
 - Fork: https://github.com/uinaf/gatewai
@@ -21,7 +21,7 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 ## Config
 - Default config: `config.yaml` (template: `config.example.yaml`)
 - `.env` is auto-loaded from the working directory
-- Auth material defaults under `auths/`
+- Check `oauth.auth-dir` before running a login. The example uses `~/.cli-proxy-api`.
 - Storage backends: file-based default; optional Postgres/git/object store (`PGSTORE_*`, `GITSTORE_*`, `OBJECTSTORE_*`)
 
 ## Architecture

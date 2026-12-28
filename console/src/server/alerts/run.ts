@@ -2,6 +2,7 @@ import { Config, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 
 import type { QuotaAnalysis } from "#/domain/analysis";
+import { POOLS_REFETCH_MS } from "#/domain/windows";
 import { deliver } from "#/server/alerts/deliver";
 import { compose, type Notice, sendTelegram } from "#/server/alerts/telegram";
 import { evaluate, type FailureWindow, inScope, subjectsOf } from "#/server/alerts/evaluate";
@@ -83,7 +84,7 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 			if (
 				failed ||
 				collector.blocked ||
-				!(age >= 0 && age <= 15 * 60_000) ||
+				!(age >= -POOLS_REFETCH_MS && age <= 15 * 60_000) ||
 				(collector.startedAt && lastPop < Date.parse(collector.startedAt))
 			)
 				storageError = null;
@@ -191,7 +192,7 @@ export const runAlerts = (pools: Pools | null, now: string) =>
 			}
 		}
 		for (const rule of applicable) {
-			if (!rule.heartbeat || !complete.has(rule.id)) continue;
+			if (!rule.heartbeat || (!complete.has(rule.id) && !pools?.externalIncomplete)) continue;
 			const firingRows = yield* sql<{ detail: string | null }>`
 				SELECT detail FROM alert_state WHERE rule_id = ${rule.id} AND firing = 1`;
 			if (!firingRows.length && !complete.get(rule.id)) continue;

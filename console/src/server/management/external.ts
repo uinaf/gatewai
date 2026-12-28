@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { Schema } from "effect";
 
+import { POOLS_REFETCH_MS } from "#/domain/windows";
 import type { Credential, Pools } from "#/server/management/credential";
 import type { QuotaWindow } from "#/server/management/quota";
 
@@ -76,7 +77,7 @@ export const readExternalCredentials = (dir: string, now: number): ExternalRead 
 		const snapshot = decoded.value;
 		const observedMs = Date.parse(snapshot.observedAt);
 		const age = now - observedMs;
-		const stale = !(age >= 0 && age <= EXTERNAL_QUOTAS_STALE_MS);
+		const stale = !(age >= -POOLS_REFETCH_MS && age <= EXTERNAL_QUOTAS_STALE_MS);
 		if (stale) complete = false;
 		for (const item of snapshot.credentials) {
 			const windows = stale ? [] : item.windows.map(toWindow);

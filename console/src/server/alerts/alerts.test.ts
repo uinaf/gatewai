@@ -745,6 +745,7 @@ test("incomplete external reads preserve incidents until a complete inventory co
 	const { env, posts } = testEnv({
 		rules: [
 			{ ...rule, heartbeat },
+			{ ...rule, id: "extra", scope: "credential:extra", heartbeat: "https://hb.test/extra" },
 			{ id: "all", kind: "unhealthy", heartbeat: "https://hb.test/all" },
 			{
 				id: "local",
@@ -780,16 +781,20 @@ test("incomplete external reads preserve incidents until a complete inventory co
 				],
 			}),
 		);
-		expect((yield* run()).fired).toBe(1);
+		expect((yield* run()).fired).toBe(2);
 		for (const bad of ["{", "{}", JSON.stringify({ observedAt: "bad", credentials: [] }), null]) {
 			if (bad !== null) writeFileSync(file, bad);
 			posts.length = 0;
 			expect((yield* run(bad === null ? join(dir, "absent") : dir)).cleared).toBe(0);
-			expect(posts.map((p) => p.url)).toEqual([`${heartbeat}/fail`, "https://hb.test/local"]);
+			expect(posts.map((p) => p.url)).toEqual([
+				`${heartbeat}/fail`,
+				"https://hb.test/extra/fail",
+				"https://hb.test/local",
+			]);
 			expect((yield* listIncidents(1, 10)).rows[0]?.ended_at).toBeNull();
 		}
 		unlinkSync(file);
-		expect((yield* run()).cleared).toBe(1);
+		expect((yield* run()).cleared).toBe(2);
 		expect(posts.map((p) => p.url)).toContain(heartbeat);
 	}).pipe(Effect.provide(env), Effect.runPromise);
 });
@@ -825,6 +830,19 @@ test("missing Claude grants hold expiry until a fresh grant list confirms none r
 		posts.length = 0;
 		yield* run({ cedar_ember: { eligible: false } });
 		expect(posts.map((p) => p.url)).toEqual([heartbeat]);
+		posts.length = 0;
+		const managed = withClaudeUsage(
+			{ observedAt: hour(1), credentials: [account] },
+			new Map([[account.authIndex, { value: grants([]), observedAt: hour(1) }]]),
+		);
+		yield* runAlerts(
+			withExternalCredentials(managed, {
+				complete: true,
+				credentials: [{ ...account, authIndex: "extra", name: "extra", label: "extra" }],
+			}),
+			hour(1),
+		);
+		expect(posts).toHaveLength(0);
 	}).pipe(Effect.provide(env), Effect.runPromise);
 });
 
@@ -908,6 +926,10 @@ test("failed collection cannot certify healthy storage even when another error i
 		yield* writeCollectorState({ "error:pop": null });
 		expect((yield* runAlerts(null, hour(1))).cleared).toBe(1);
 		expect(posts.at(-1)?.url).toBe(heartbeat);
+		posts.length = 0;
+		yield* writeCollectorState({ last_pop_at: new Date(Date.parse(hour(1)) + 1).toISOString() });
+		yield* runAlerts(null, hour(1));
+		expect(posts.map((p) => p.url)).toEqual([heartbeat]);
 	}).pipe(Effect.provide(env), Effect.runPromise);
 });
 

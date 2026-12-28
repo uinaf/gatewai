@@ -76,6 +76,17 @@ test("reads valid snapshots, skips broken and hidden files, and marks stale snap
 	});
 });
 
+test("a snapshot refreshed during the read is still current", () => {
+	withDir((dir) => {
+		const now = Date.parse("2026-12-05T08:45:00Z");
+		writeFileSync(
+			join(dir, "fresh.json"),
+			JSON.stringify(snapshot(new Date(now + 1).toISOString())),
+		);
+		expect(readExternalCredentials(dir, now).complete).toBe(true);
+	});
+});
+
 test("merges external credentials without overriding gateway-managed authIndex entries", () => {
 	const managed: Credential = {
 		name: "claude-a.json",

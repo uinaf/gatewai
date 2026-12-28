@@ -1471,52 +1471,63 @@ func TestResponsesWebsocketPinnedContinuationMidStreamOverloadStreamFirstRaceRep
 	replayPaused := make(chan struct{})
 	releaseReplay := make(chan struct{})
 	disconnectDone := make(chan struct{})
-
-	beforeReplayHook := func() {
-		close(replayPaused)
-		<-releaseReplay
-	}
-	afterDisconnectHook := func() {
-		close(disconnectDone)
-	}
-	responsesWebsocketBeforeReplayCloseHook.Store(&beforeReplayHook)
-	responsesWebsocketAfterDisconnectSubscriberHook.Store(&afterDisconnectHook)
-	t.Cleanup(func() {
-		responsesWebsocketBeforeReplayCloseHook.Store(nil)
-		responsesWebsocketAfterDisconnectSubscriberHook.Store(nil)
-	})
+	testDone := t.Context().Done()
 
 	base := handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
 	router := gin.New()
-	router.GET("/v1/responses", h.ResponsesWebsocket)
+	earlierDone := make(chan struct{})
+	router.GET("/earlier", func(c *gin.Context) {
+		defer close(earlierDone)
+		h.ResponsesWebsocket(c)
+	})
+	router.GET("/v1/responses", func(c *gin.Context) {
+		h.responsesWebsocket(c, responsesWebsocketReplayHooks{
+			beforeReplayClose: func() {
+				close(replayPaused)
+				select {
+				case <-releaseReplay:
+				case <-testDone:
+				}
+			},
+			afterDisconnectSubscriber: func() {
+				close(disconnectDone)
+			},
+		})
+	})
 	downstream := httptest.NewServer(router)
 	t.Cleanup(downstream.Close)
-	wsURL := "ws" + strings.TrimPrefix(downstream.URL, "http") + "/v1/responses"
+	dial := func(path string) (*websocket.Conn, string) {
+		t.Helper()
+		wsURL := "ws" + strings.TrimPrefix(downstream.URL, "http") + path
 
-	conn, resp, errDial := websocket.DefaultDialer.Dial(wsURL, nil)
-	if resp != nil && resp.Body != nil {
-		defer func() {
-			if errClose := resp.Body.Close(); errClose != nil {
-				t.Logf("close handshake response body: %v", errClose)
-			}
-		}()
-	}
-	if errDial != nil {
-		t.Fatalf("dial downstream websocket: %v", errDial)
-	}
-	defer func() {
-		if errClose := conn.Close(); errClose != nil {
-			t.Logf("close downstream websocket: %v", errClose)
+		conn, resp, errDial := websocket.DefaultDialer.Dial(wsURL, nil)
+		if resp != nil && resp.Body != nil {
+			defer func() {
+				if errClose := resp.Body.Close(); errClose != nil {
+					t.Logf("close handshake response body: %v", errClose)
+				}
+			}()
 		}
-	}()
+		if errDial != nil {
+			t.Fatalf("dial downstream websocket: %v", errDial)
+		}
+		t.Cleanup(func() {
+			if errClose := conn.Close(); errClose != nil {
+				t.Logf("close downstream websocket: %v", errClose)
+			}
+		})
 
-	var sessionID string
-	select {
-	case sessionID = <-subscribedCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for upstream disconnect subscription")
+		var sessionID string
+		select {
+		case sessionID = <-subscribedCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for upstream disconnect subscription")
+		}
+		return conn, sessionID
 	}
+	_, earlierSessionID := dial("/earlier")
+	conn, sessionID := dial("/v1/responses")
 
 	// Turn 1 completes on auth-8789-sf-a and pins the websocket session.
 	req1 := fmt.Sprintf(`{"type":"response.create","model":%q,"input":[{"type":"message","id":"msg-1","role":"user","content":"turn 1"}]}`, modelName)
@@ -1560,6 +1571,20 @@ func TestResponsesWebsocketPinnedContinuationMidStreamOverloadStreamFirstRaceRep
 	case <-replayPaused:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for handler to reach replay close window")
+	}
+
+	// An earlier connection can finish after this test has paused replay.
+	// Its subscriber must not signal disconnectDone for the paused connection.
+	exec.TriggerDisconnect(earlierSessionID, overloadErr)
+	select {
+	case <-earlierDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the earlier handler to exit")
+	}
+	select {
+	case <-disconnectDone:
+		t.Fatal("earlier connection signaled the paused connection's disconnect")
+	default:
 	}
 
 	// Fire disconnectCh while the handler is paused in that exact window and wait for

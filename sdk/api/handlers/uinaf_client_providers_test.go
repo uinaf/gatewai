@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
@@ -98,6 +100,82 @@ func TestUinafClientProvidersRejectUnlistedProviders(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUinafRetryPoolUsesClientProviders(t *testing.T) {
+	UseUinafClientProvidersForTest(t)
+	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, coreauth.NewManager(nil, nil, nil))
+	for _, tc := range []struct {
+		key, model, wantModel, wantProvider string
+	}{
+		{"restricted-key", "auto(high)", "uinaf-codex-model(high)", "codex"},
+		{"full-key", "auto", "uinaf-claude-model", "claude"},
+		{"restricted-key", "uinaf-claude-model", "", ""},
+		{"unlisted-key", "uinaf-codex-model", "", ""},
+	} {
+		t.Run(tc.key+"/"+tc.model, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set("userApiKey", tc.key)
+			ctx := context.WithValue(t.Context(), "gin", c)
+			target, ok := handler.ResolveExecutionPoolTarget(ctx, "openai-response", tc.model, []byte(`{}`))
+			if ok != (tc.wantProvider != "") || target.Model != tc.wantModel ||
+				(ok && !slices.Equal(target.Providers, []string{tc.wantProvider})) {
+				t.Fatalf("pool = (%v, %q, %v), want model %q provider %q", ok, target.Model, target.Providers, tc.wantModel, tc.wantProvider)
+			}
+		})
+	}
+}
+
+func TestUinafStreamRetryStaysInClientPool(t *testing.T) {
+	UseUinafClientProvidersForTest(t)
+	manager := coreauth.NewManager(nil, nil, nil)
+	allowed := &failOnceStreamExecutor{}
+	other := &bootstrapStreamExecutor{stream: func(context.Context, int) (*coreexecutor.StreamResult, error) {
+		return nil, &coreauth.Error{Message: "unexpected provider"}
+	}}
+	manager.RegisterExecutor(allowed)
+	manager.RegisterExecutor(other)
+	const model = "uinaf-shared-model"
+	register := func(id, provider string) {
+		t.Helper()
+		if _, err := manager.Register(t.Context(), &coreauth.Auth{ID: id, Provider: provider, Status: coreauth.StatusActive}); err != nil {
+			t.Fatal(err)
+		}
+		registry.GetGlobalRegistry().RegisterClient(id, provider, []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	}
+	register("primary", allowed.Identifier())
+	register("other", other.Identifier())
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set("userApiKey", "restricted-key")
+	ctx := context.WithValue(t.Context(), "gin", c)
+	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{Streaming: sdkconfig.StreamingConfig{BootstrapRetries: 1}}, manager)
+	body := []byte(`{"model":"uinaf-shared-model"}`)
+	if handler.HasAlternativeExecutionTarget(ctx, "openai", model, body, "primary") {
+		t.Fatal("a different provider counted as a retry target")
+	}
+	register("second", allowed.Identifier())
+	if !handler.HasAlternativeExecutionTarget(ctx, "openai", model, body, "primary") {
+		t.Fatal("missing eligible retry target")
+	}
+	data, _, errs := handler.ExecuteStreamWithAuthManager(ctx, "openai", model, body, "")
+	if data == nil {
+		t.Fatalf("stream failed: %v", <-errs)
+	}
+	var output strings.Builder
+	for chunk := range data {
+		output.Write(chunk)
+	}
+	for msg := range errs {
+		if msg != nil {
+			t.Fatalf("stream error: %v", msg)
+		}
+	}
+	if output.String() != "ok" || allowed.Calls() != 2 || other.Calls() != 0 {
+		t.Fatalf("output %q, allowed calls %d, other calls %d", output.String(), allowed.Calls(), other.Calls())
 	}
 }
 

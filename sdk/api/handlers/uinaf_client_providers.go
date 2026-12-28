@@ -176,6 +176,20 @@ func uinafResolveAutoModel(ctx context.Context, modelName string) string {
 	return modelName
 }
 
+// Count, stream and retry selection must agree on the client's model and pool.
+// Non-streaming execution also checks image eligibility before applying the policy.
+func (h *BaseAPIHandler) uinafClientExecutionPool(ctx context.Context, protocol, model string, allowImage bool, route modelRouteDecision, opts modelExecutionOptions) ([]string, string, *interfaces.ErrorMessage) {
+	providers, normalized, errMsg := h.providersForExecution(uinafResolveAutoModel(ctx, model), model, allowImage, route, opts, ctx)
+	if errMsg != nil {
+		return nil, "", errMsg
+	}
+	providers, errMsg = uinafAllowedProviders(ctx, normalized, providers)
+	if errMsg != nil {
+		return nil, "", errMsg
+	}
+	return adjustExecutionProvidersForEntryProtocol(protocol, providers), normalized, nil
+}
+
 // uinafAllowedProviders drops the providers the calling client key may not use and
 // rejects the request with 403 when none remain.
 func uinafAllowedProviders(ctx context.Context, model string, providers []string) ([]string, *interfaces.ErrorMessage) {

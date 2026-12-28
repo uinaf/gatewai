@@ -178,14 +178,10 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	if routeDecision.ExecutorPluginID != "" {
 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
-	providers, normalizedModel, errMsg := h.providersForExecution(uinafResolveAutoModel(ctx, modelName), originalRequestedModel, false, routeDecision, execOptions, ctx)
-	if errMsg == nil {
-		providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
-	}
+	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, handlerType, modelName, false, routeDecision, execOptions)
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
-	providers = adjustExecutionProvidersForEntryProtocol(handlerType, providers)
 	reqMeta := requestExecutionMetadata(ctx)
 	if execOptions.Path != "" {
 		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path

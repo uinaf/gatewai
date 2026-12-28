@@ -40,7 +40,7 @@ const noteError = (stage: string, message: string) =>
 const clearError = (stage: string) =>
 	writeCollectorState({ [`error:${stage}`]: null, [`error_at:${stage}`]: null });
 
-const collectBatch = Effect.gen(function* () {
+const collectBatch = Effect.fnUntraced(function* (previous: number) {
 	const api = yield* ManagementApi;
 	const registry = yield* ClientRegistry;
 	const batch = yield* api
@@ -67,8 +67,11 @@ const collectBatch = Effect.gen(function* () {
 		yield* incrementRowsWritten(written);
 		yield* recordQueue(null, false, false);
 	}
+	const popped = previous + batch.records.length;
+	const sql = yield* SqlClient.SqlClient;
+	yield* sql.withTransaction(writeCollectorState({ last_pop_at: now(), last_pop_count: popped }));
 	return {
-		popped: batch.records.length,
+		popped,
 		written,
 		more:
 			batch.kind === "durable" &&
@@ -81,13 +84,12 @@ export const popOnce = Effect.gen(function* () {
 	let popped = 0;
 	let written = 0;
 	for (let i = 0; i < 4; i++) {
-		const batch = yield* Effect.uninterruptible(collectBatch);
-		popped += batch.popped;
+		const batch = yield* Effect.uninterruptible(collectBatch(popped));
+		popped = batch.popped;
 		written += batch.written;
 		if (!batch.more) break;
 		yield* Effect.yieldNow;
 	}
-	yield* writeCollectorState({ last_pop_at: now(), last_pop_count: popped });
 	yield* clearError("pop");
 	return { popped, written };
 });

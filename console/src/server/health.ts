@@ -55,7 +55,7 @@ export const health: Effect.Effect<Health, never, SqlClient.SqlClient> = Effect.
 					blocked: state.blocked,
 					lastSnapshotAt: state.lastSnapshotAt,
 					lastError:
-						state.storageError && !state.blocked ? "gateway usage storage failed" : state.lastError,
+						state.lastError ?? (state.storageError ? "gateway usage storage failed" : null),
 					usageReads: state.usageReads,
 				}
 			: null,

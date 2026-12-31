@@ -7,7 +7,7 @@ import { Identity, Reading } from "#/components/tile";
 import { bankedExpiry, pastReset, poolLimits, primaryWindow } from "#/domain/pools";
 import { stamp, until } from "#/domain/time";
 import { Credential } from "#/domain/views";
-import { windowKind } from "#/domain/windows";
+import { isLongWindow, windowKind } from "#/domain/windows";
 import { GetPools } from "#/queries/GetPools";
 import { AppRoute } from "#/routes";
 import { ConsoleApi } from "#/services/ConsoleApi";
@@ -145,7 +145,7 @@ export const PoolTile = Html.component({
 									.attr("title", primary.resetsAt ? `resets ${stamp(primary.resetsAt)}` : undefined)
 									.children(
 										h.span.class("visually-hidden").children(" left, resets in "),
-										windowKind(primary.label) === "weekly" ? "" : `${shortLabel(primary.label)} · `,
+										isLongWindow(primary.label) ? "" : `${shortLabel(primary.label)} · `,
 										pastReset(primary, now) ? "" : until(primary.resetsAt, now),
 									),
 							),

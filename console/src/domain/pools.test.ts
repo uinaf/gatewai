@@ -16,6 +16,22 @@ test("the primary window is weekly ahead of 5-hour", () => {
 	expect(primaryWindow(claude)?.label).toBe("weekly");
 });
 
+test("a monthly allowance leads ahead of the 5-hour session", () => {
+	const base = credentials[0];
+	if (!base) throw new Error("fixture empty");
+	const monthly = {
+		...base,
+		quota: {
+			...base.quota,
+			windows: [
+				{ label: "5-hour", usedPercent: 54, resetsAt: null, status: "allowed" as const },
+				{ label: "monthly", usedPercent: 11, resetsAt: null, status: "allowed" as const },
+			],
+		},
+	};
+	expect(primaryWindow(monthly)?.label).toBe("monthly");
+});
+
 test("a reading the gateway refreshes on schedule never shows stale between page refetches", () => {
 	const observedAt = "2026-12-21T06:00:00.000Z";
 	const first = credentials[0];

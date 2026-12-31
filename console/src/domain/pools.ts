@@ -24,8 +24,10 @@ export const pastReset = (window: PoolWindow | undefined, now: number) =>
 	window?.resetsAt != null && Date.parse(window.resetsAt) <= now;
 
 export const primaryWindow = ({ quota: { windows } }: Credential) =>
+	mainWindow(windows, "monthly") ??
 	mainWindow(windows, "weekly") ??
 	mainWindow(windows, "session") ??
+	windows.find((window) => windowKind(window.label) === "monthly") ??
 	windows.find((window) => windowKind(window.label) === "weekly") ??
 	windows[0] ??
 	null;

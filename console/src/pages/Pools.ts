@@ -84,7 +84,7 @@ export const PoolsPageNoDeps = Html.component({
 			stamp: { observedAt: view.result.pools.observedAt, now },
 			title: "pools",
 			status: [status],
-			headExtra: [h.span.class("page-note").children("weekly left, time to reset")],
+			headExtra: [h.span.class("page-note").children("long window left, time to reset")],
 			children: [
 				accounts.length === 0
 					? h.p.class("u-meta", "pools-empty").children("no credentials.")

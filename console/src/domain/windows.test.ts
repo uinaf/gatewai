@@ -11,9 +11,12 @@ test("every provider's labels fall into one window kind, suffixed windows includ
 		"weekly",
 		"weekly fable",
 		"weekly other",
+		"monthly",
+		"monthly allowance",
 		"grokbot",
 		"api",
 		"weekly-ish",
+		"monthly-ish",
 	];
 	expect(Object.fromEntries(labels.map((label) => [label, windowKind(label)]))).toEqual({
 		"5-hour": "session",
@@ -23,9 +26,12 @@ test("every provider's labels fall into one window kind, suffixed windows includ
 		weekly: "weekly",
 		"weekly fable": "weekly",
 		"weekly other": "weekly",
+		monthly: "monthly",
+		"monthly allowance": "monthly",
 		grokbot: "other",
 		api: "other",
 		"weekly-ish": "other",
+		"monthly-ish": "other",
 	});
 });
 
@@ -38,5 +44,7 @@ test("the main window of a kind is the unsuffixed one, whatever the order", () =
 	];
 	expect(mainWindow(windows, "session")?.label).toBe("5h");
 	expect(mainWindow(windows, "weekly")?.label).toBe("weekly");
+	expect(mainWindow([{ label: "monthly" }], "monthly")?.label).toBe("monthly");
 	expect(mainWindow([{ label: "weekly fable" }], "weekly")).toBeUndefined();
+	expect(mainWindow([{ label: "monthly allowance" }], "monthly")).toBeUndefined();
 });

@@ -112,6 +112,38 @@ test("a tile leads with the weekly balance, keeps other limits quiet and opens t
 		}),
 	));
 
+test("a monthly tile leads with the monthly balance and keeps the 5-hour session underneath", () =>
+	run(
+		Effect.map(
+			tile({
+				...active,
+				provider: "fireworks-nexus",
+				quota: {
+					...credential.quota,
+					windows: [
+						{
+							label: "monthly",
+							usedPercent: 11,
+							resetsAt: "2026-10-25T12:00:00Z",
+							status: "allowed",
+						},
+						{
+							label: "5-hour",
+							usedPercent: 54,
+							resetsAt: "2026-09-25T17:30:00Z",
+							status: "allowed",
+						},
+					],
+				},
+			}),
+			(scene) => {
+				scene
+					.expect(Locator.className("tile"))
+					.toHaveText(/89\s*%\s*left, resets in\s*30d 0h\s*session 46%/);
+			},
+		),
+	));
+
 test("a cooldown reset asks for confirmation and Escape backs out", () =>
 	run(
 		Effect.map(

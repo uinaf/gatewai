@@ -40,7 +40,7 @@ Upgrade the gateway before switching the console and its management URL.
 
 ## CLIProxyAPI documentation
 
-- CLIProxyAPI v8.1.43: [English](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.43/README.md) · [中文](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.43/README_CN.md) · [日本語](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.43/README_JA.md)
+- CLIProxyAPI v8.1.44: [English](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.44/README.md) · [中文](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.44/README_CN.md) · [日本語](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.44/README_JA.md)
 - [Claude Code with a Codex backend](examples/claude-code-codex/README.md)
 - [Embed the proxy in Go](docs/sdk-usage.md) · [中文](docs/sdk-usage_CN.md)
 

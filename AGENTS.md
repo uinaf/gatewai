@@ -52,6 +52,6 @@ To pin a release by hand, set the tag in `.gitmodules` and check out the same ta
 
 ## Releases
 
-- [Verify](.github/workflows/verify.yml) tests what we touch. Before a [release](.github/workflows/release.yml) it runs upstream's whole suite on that commit, and publishes the images it built and tested.
+- [Verify](.github/workflows/verify.yml) tests what we touch, and everything when CLIProxyAPI is updated. Before a [release](.github/workflows/release.yml) it runs upstream's whole suite on that commit, and publishes the images it built and tested.
 - A version is the CLIProxyAPI version plus the run number, such as `8.2.0.57`. It never changes once published.
 - [plan-release.sh](.github/scripts/plan-release.sh) decides which images a commit ships.

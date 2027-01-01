@@ -1,0 +1,32 @@
+# Model catalog
+
+The gateway serves the models in [`internal/registry/models/`](../internal/registry/models).
+Those files are generated: [upstream's models](https://github.com/router-for-me/models)
+plus our [overlay](overlay/). Upstream wins when both have a model.
+After a change here, rebuild them and commit both:
+
+```sh
+bash catalog/refresh.sh
+```
+
+## Add a model
+
+1. Add the entry to its section in `overlay/models.json`. Set `_after` to the
+   ID it follows in listings. For a Codex model, also copy the official entry from
+   [openai/codex](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
+   into `overlay/codex_client_models.json`. Set `$inherit` to the closest
+   upstream slug to fill fields that file lacks, such as `base_instructions`.
+2. Check capabilities against the live provider API, especially Claude thinking
+   modes and Codex effort levels. Cite the call in the pull request.
+
+## Correct an upstream value
+
+Add the fields to `overlay/overrides.json` under the catalog file, section and
+ID. Overrides replace top-level fields only. Use the value the live provider
+API reports, and cite the call in the pull request.
+
+## Prune
+
+When a refresh prints `already upstream, prune from overlay`, delete those
+entries. If upstream renames an `_after` or `$inherit` target, the refresh
+fails. Point the entry at a current ID, or drop it.

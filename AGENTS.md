@@ -18,6 +18,12 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 ```
 - Common flags: `--config <path>`, `--tui`, `--standalone`, `--local-model`, `--no-browser`, `--oauth-callback-port <port>`
 
+## Models and releases
+- Add or correct a model in [catalog/](catalog/README.md), never in `internal/registry/models/`.
+- [Release](.github/workflows/release.yml) publishes the images that [Verify](.github/workflows/verify.yml) built and tested on that commit.
+- A version is the CLIProxyAPI version plus the run number, such as `8.2.0.57`. It never changes once published.
+- [plan-release.sh](.github/scripts/plan-release.sh) decides which images a commit ships.
+
 ## Config
 - Default config: `config.yaml` (template: `config.example.yaml`)
 - `.env` is auto-loaded from the working directory

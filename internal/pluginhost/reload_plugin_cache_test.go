@@ -21,8 +21,9 @@ type reloadTestPluginBuild struct {
 }
 
 var (
-	reloadTestPluginDir    string
-	reloadTestPluginBuilds = map[int]*reloadTestPluginBuild{}
+	reloadTestPluginDir      string
+	reloadTestPluginBuilds   = map[int]*reloadTestPluginBuild{}
+	reloadTestPluginPrefetch sync.WaitGroup
 )
 
 func init() {
@@ -36,11 +37,12 @@ func TestMain(m *testing.M) {
 		if dir, errDir := os.MkdirTemp("", "gatewai-plugin-test-"); errDir == nil {
 			reloadTestPluginDir = dir
 			if !hasTestRunFilter() {
-				prefetchReloadTestPlugins()
+				startPrefetchReloadTestPlugins()
 			}
 		}
 	}
 	code := m.Run()
+	reloadTestPluginPrefetch.Wait()
 	if reloadTestPluginDir != "" {
 		_ = os.RemoveAll(reloadTestPluginDir)
 	}
@@ -56,19 +58,17 @@ func hasTestRunFilter() bool {
 	return false
 }
 
-func prefetchReloadTestPlugins() {
-	var wg sync.WaitGroup
+func startPrefetchReloadTestPlugins() {
 	slots := make(chan struct{}, 4)
 	for _, version := range reloadTestPluginVersions {
-		wg.Add(1)
+		reloadTestPluginPrefetch.Add(1)
 		go func(version int) {
-			defer wg.Done()
+			defer reloadTestPluginPrefetch.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			_, _ = buildReloadTestPluginVersion(version)
 		}(version)
 	}
-	wg.Wait()
 }
 
 func buildReloadTestPluginVersion(version int) (string, error) {

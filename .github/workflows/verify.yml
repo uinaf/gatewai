@@ -74,9 +74,6 @@ jobs:
           scripts/tree.sh
       - parallel:
           - run: node --test catalog/*.test.mjs
-          - if: ${{ !inputs.version }}
-            working-directory: tree
-            run: go vet ./...
           - name: Verify the web UI
             working-directory: console
             run: | # zizmor: ignore[adhoc-packages] package.json pins this version
@@ -98,7 +95,7 @@ jobs:
                 -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
                 -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
               cp config.example.yaml "$RUNNER_TEMP/api/"
-      # The web tests time out when the Go tests share the machine.
+      # The web tests time out when the Go tests or go vet share the machine.
       - parallel:
           # The suite job tests everything before a release.
           - name: Test every package we touch
@@ -107,6 +104,9 @@ jobs:
               packages=$(scripts/tree.sh packages)
               cd tree
               xargs go test <<< "$packages"
+          - if: ${{ !inputs.version }}
+            working-directory: tree
+            run: go vet ./...
           - name: Check the released model catalog
             working-directory: tree
             run: go test -overlay ../release.json ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'

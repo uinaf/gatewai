@@ -2284,13 +2284,6 @@ func (r *ModelRegistry) GetModelCount(modelID string) int {
 	return 0
 }
 
-// HasModels reports whether any registered client serves at least one model.
-func (r *ModelRegistry) HasModels() bool {
-	r.mutex.RLock()
-	defer r.mutex.RUnlock()
-	return len(r.models) > 0
-}
-
 // GetModelProviders returns provider identifiers that currently supply the given model
 // Parameters:
 //   - modelID: The model ID to check

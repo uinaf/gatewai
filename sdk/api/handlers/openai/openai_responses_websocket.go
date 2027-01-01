@@ -54,11 +54,13 @@ var responsesWebsocketCompressionEnabled atomic.Bool
 // after terminal close ownership is claimed and before writing terminal frames.
 var responsesWebsocketBeforeTerminalWriteHook atomic.Pointer[func()]
 
-// Tests coordinate replay and disconnect on a single upgraded connection.
-type responsesWebsocketReplayHooks struct {
-	beforeReplayClose         func()
-	afterDisconnectSubscriber func()
-}
+// responsesWebsocketBeforeReplayCloseHook and
+// responsesWebsocketAfterDisconnectSubscriberHook are test-only hooks for
+// deterministically exercising disconnect-vs-replay close ordering.
+var (
+	responsesWebsocketBeforeReplayCloseHook         atomic.Pointer[func()]
+	responsesWebsocketAfterDisconnectSubscriberHook atomic.Pointer[func()]
+)
 
 func init() {
 	responsesWebsocketCompressionEnabled.Store(true)
@@ -159,12 +161,6 @@ func (s *responsesWebsocketActiveTurnDisconnectState) hasAlternativeTarget(h *Op
 		)
 	}
 	return h.responsesWebsocketHasAlternativeReplayTarget(s.ctx, s.modelName, s.requestJSON, failedAuthID)
-}
-
-// uinafUpstreamWebsocketMessageTooBig reports whether the upstream websocket rejected a request message as too big (1009).
-func uinafUpstreamWebsocketMessageTooBig(err error) bool {
-	matched, payload := websocketClosePayloadForUpstreamError(err)
-	return matched && len(payload) >= 2 && int(payload[0])<<8|int(payload[1]) == websocket.CloseMessageTooBig
 }
 
 func (s *responsesWebsocketActiveTurnDisconnectState) reconcilePoolCooldownError(h *OpenAIResponsesAPIHandler, failedAuthID string, err error) error {
@@ -592,10 +588,6 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 // It accepts `response.create` and `response.append` requests and streams
 // response events back as JSON websocket text messages. `response.interrupt`
 // is forwarded to the current Codex upstream socket without starting a new turn.
-func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
-	h.responsesWebsocket(c, responsesWebsocketReplayHooks{})
-}
-
 func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks responsesWebsocketReplayHooks) {
 	upgrader := responsesWebsocketUpgrader
 	upgrader.EnableCompression = responsesWebsocketCompressionEnabled.Load()
@@ -694,9 +686,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 	var codexDuplexStream atomic.Bool
 	var replayClosing atomic.Bool
 	var activeTurnDisconnect atomic.Pointer[responsesWebsocketActiveTurnDisconnectState]
-	// Set while the current turn, or the session after it, answers a Codex 1009
-	// with an HTTP retry instead of closing the client socket.
-	var codexHTTPRetryArmed atomic.Bool
+	var codexRetry uinafResponsesWebsocketRetry
 
 	signalStopUpstreamDisconnects := func() {
 		stopCh := disconnectStop
@@ -733,16 +723,14 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 						case <-stopCh:
 							return
 						case disconnectErr := <-disconnectCh:
-							if hooks.afterDisconnectSubscriber != nil {
-								defer hooks.afterDisconnectSubscriber()
-							}
+							defer hooks.afterDisconnectSubscriberRun()
 							if providerName == "codex" && codexDuplexStream.Load() {
 								// Only the selected credential's duplex stream owns closure:
 								// drain its acknowledgements and pending events in order.
 								// OAuth-only steering still leaves API keys in normal mode.
 								return
 							}
-							if providerName == "codex" && codexHTTPRetryArmed.Load() && uinafUpstreamWebsocketMessageTooBig(disconnectErr) {
+							if codexRetry.ignoreDisconnect(providerName, disconnectErr) {
 								return
 							}
 							if replayClosing.Load() {
@@ -863,12 +851,6 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 	passthroughModelName := ""
 	upstreamMode := responsesWebsocketUpstreamModeUnknown
 	upstreamWebsocketAuthID := ""
-	// Once the upstream rejects a message as too big (1009), the session keeps
-	// the full transcript and uses the HTTP upstream, as with a credential
-	// without websockets, so later turns do not resend it over a websocket.
-	httpUpstream := false
-	var retryPayload []byte
-	var retryEpoch uint64
 	sessionAuthByIDWithSource := func(authID string) (*coreauth.Auth, bool, bool) {
 		if h == nil || h.AuthManager == nil {
 			return nil, false, false
@@ -893,8 +875,8 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 		return auth, ok
 	}
 	upstreamModeForAuth := func(auth *coreauth.Auth) string {
-		if httpUpstream {
-			return responsesWebsocketUpstreamModeHTTP
+		if mode := codexRetry.upstreamMode(); mode != "" {
+			return mode
 		}
 		if auth != nil && websocketUpstreamSupportsIncrementalInput(auth.Attributes, auth.Metadata) {
 			provider := strings.ToLower(strings.TrimSpace(auth.Provider))
@@ -936,29 +918,30 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 		var payload []byte
 		var msgEpoch uint64
 		var errReadMessage error
-		if retryPayload != nil {
-			msgType, payload, msgEpoch = websocket.TextMessage, retryPayload, retryEpoch
-			retryPayload = nil
-		} else {
-			select {
-			case message, ok := <-input:
-				if !ok {
-					errReadMessage = context.Cause(socketCtx)
-				} else {
-					if message.Err == nil && message.Epoch < inputEpoch.Load() {
-						// Read before an upstream loss: never sent, the client resends.
-						if errWrite := writeResponsesWebsocketPreviousResponseNotFound(writer, wsTimelineLog, message.Payload); errWrite != nil {
-							wsTerminateErr = errWrite
-							return
-						}
-						continue
-					}
-					msgType, payload, msgEpoch, errReadMessage = websocket.TextMessage, message.Payload, message.Epoch, message.Err
-				}
-			case <-socketCtx.Done():
-				errReadMessage = context.Cause(socketCtx)
-			}
+		if codexRetry.payload != nil {
+			msgType, payload, msgEpoch = websocket.TextMessage, codexRetry.payload, codexRetry.epoch
+			codexRetry.payload = nil
+			goto uinafReadRetry
 		}
+		select {
+		case message, ok := <-input:
+			if !ok {
+				errReadMessage = context.Cause(socketCtx)
+			} else {
+				if message.Err == nil && message.Epoch < inputEpoch.Load() {
+					// Read before an upstream loss: never sent, the client resends.
+					if errWrite := writeResponsesWebsocketPreviousResponseNotFound(writer, wsTimelineLog, message.Payload); errWrite != nil {
+						wsTerminateErr = errWrite
+						return
+					}
+					continue
+				}
+				msgType, payload, msgEpoch, errReadMessage = websocket.TextMessage, message.Payload, message.Epoch, message.Err
+			}
+		case <-socketCtx.Done():
+			errReadMessage = context.Cause(socketCtx)
+		}
+	uinafReadRetry:
 		if errReadMessage != nil && errors.Is(errReadMessage, context.Canceled) {
 			return
 		}
@@ -1065,9 +1048,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 				useUpstreamWebsocketPassthrough = provider == "codex" || provider == "xai"
 			}
 		}
-		if httpUpstream {
-			useUpstreamWebsocketPassthrough = false
-		}
+		useUpstreamWebsocketPassthrough = !codexRetry.httpUpstream && useUpstreamWebsocketPassthrough
 		nativeWebsocketPassthrough := !routeOverridesModelResolution && responsesWebsocketNativePassthroughAllowed(
 			upstreamMode,
 			useUpstreamWebsocketPassthrough,
@@ -1290,7 +1271,6 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 		var attemptedUpstreamMode string
 		var selectedAuthObserved bool
 		var preserveNativeOutput atomic.Bool
-		var codexSelected atomic.Bool
 		var pinnedAuthAttempted bool
 		var cliCtx context.Context
 		var completedOutput []byte
@@ -1306,7 +1286,6 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 			nativeRequest := util.IsCodexResponsesLiteRequest(payload, c.Request.Header)
 			preserveNativeOutput.Store(false)
 			codexDuplexStream.Store(false)
-			codexSelected.Store(false)
 			pinnedAuthAttempted = false
 			turnStartEpoch := inputEpoch.Load()
 			deliveryCtx, finishDelivery := usage.WithStreamDelivery(turnExecutionParent)
@@ -1331,14 +1310,8 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 			cliCtx = cliproxyexecutor.WithLocalWebsocketTurnTracker(cliCtx)
 			cliCtx = cliproxyexecutor.WithDuplexWebsocketTerminalErrorTracker(cliCtx)
 			cliCtx = cliproxyexecutor.WithWebsocketInputEpoch(cliCtx, &inputEpoch, msgEpoch)
-			retryOverHTTP := duplexInput == nil && !httpUpstream && !(nativeWebsocketPassthrough && requestRequiresCurrentUpstreamWebsocket)
-			codexHTTPRetryArmed.Store(httpUpstream || retryOverHTTP)
-			codexMessageTooBig := func(errMsg *interfaces.ErrorMessage) bool {
-				return retryOverHTTP && codexHTTPRetryArmed.Load() && codexSelected.Load() && uinafUpstreamWebsocketMessageTooBig(errMsg.Error)
-			}
-			if httpUpstream {
-				cliCtx = cliproxyexecutor.WithUinafHTTPUpstream(cliCtx)
-			}
+			attempt := codexRetry.arm(duplexInput == nil && !(nativeWebsocketPassthrough && requestRequiresCurrentUpstreamWebsocket))
+			cliCtx = codexRetry.withHTTPUpstream(cliCtx)
 			if duplexInput != nil {
 				cliCtx = cliproxyexecutor.WithWebsocketInput(cliCtx, duplexInput)
 				cliCtx = cliproxyexecutor.WithWebsocketAuthCheck(cliCtx, func(authID string) bool {
@@ -1388,7 +1361,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 			cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
 				preserveNativeOutput.Store(false)
 				codexDuplexStream.Store(false)
-				codexSelected.Store(false)
+				attempt.codexSelected.Store(false)
 				cliproxyexecutor.ResetLocalWebsocketTurn(cliCtx)
 				cliproxyexecutor.ResetDuplexWebsocketTerminalErrorTracker(cliCtx)
 				authID = strings.TrimSpace(authID)
@@ -1410,7 +1383,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 				attemptedUpstreamMode = upstreamModeForAuth(selectedAuth)
 				codexDuplexStream.Store(duplexInput != nil && attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
 				preserveNativeOutput.Store(nativeRequest && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
-				codexSelected.Store(strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
+				attempt.codexSelected.Store(strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
 			})
 			if executionAuthID != "" && !isPluginExecutorRoute {
 				cliCtx = handlers.WithPinnedAuthID(cliCtx, executionAuthID)
@@ -1544,17 +1517,10 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 					duplexTerminalErrorChunk: func(chunkSeq uint64) bool {
 						return cliproxyexecutor.IsDuplexWebsocketTerminalErrorChunk(cliCtx, chunkSeq)
 					},
-					toolCacheTurn: toolCacheTurn,
-					suppressError: func(errMsg *interfaces.ErrorMessage) bool {
-						return codexMessageTooBig(errMsg) || replayPinnedAuthFailure(errMsg)
-					},
-					onDownstreamCommit: func() {
-						if retryOverHTTP {
-							codexHTTPRetryArmed.Store(false)
-						}
-						downstreamCommitted.Store(true)
-					},
-					localInterrupt: localInterrupt,
+					toolCacheTurn:      toolCacheTurn,
+					suppressError:      attempt.suppressError(replayPinnedAuthFailure),
+					onDownstreamCommit: func() { attempt.commit(&downstreamCommitted) },
+					localInterrupt:     localInterrupt,
 					websocketOwned: func() bool {
 						return attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 					},
@@ -1583,10 +1549,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 				}
 				return
 			}
-			if forwardErrMsg != nil && codexMessageTooBig(forwardErrMsg) {
-				log.Infof("responses websocket: upstream message too big, retrying over HTTP id=%s", passthroughSessionID)
-				httpUpstream = true
-				retryPayload, retryEpoch = payload, msgEpoch
+			if attempt.handleTooBig(forwardErrMsg, payload, msgEpoch, passthroughSessionID) {
 				break
 			}
 			if forwardErrMsg != nil && cliproxyexecutor.IsUpstreamWebsocketTurnError(forwardErrMsg.Error) {
@@ -1628,9 +1591,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks res
 				if replayedPinnedAuthFailure {
 					replayErr := responsesWebsocketHTTPReplayRequiredError()
 					wsTerminateErr = replayErr
-					if hooks.beforeReplayClose != nil {
-						hooks.beforeReplayClose()
-					}
+					hooks.beforeReplayCloseRun()
 					matched, errClose := writer.closeForUpstreamError(replayErr)
 					if !matched {
 						_ = conn.Close()

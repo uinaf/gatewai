@@ -65,10 +65,7 @@ func (h *OpenAIAPIHandler) Models() []map[string]any {
 func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	if _, ok := c.Request.URL.Query()["client_version"]; ok {
 		clientVersion := c.Query("client_version")
-		catalog := h.codexClientModelsResponse(clientVersion)
-		if entries, ok := catalog["models"].([]map[string]any); ok {
-			catalog["models"] = handlers.UinafFilterModels(c, entries, "slug")
-		}
+		catalog := uinafFilteredClientModels(c, h.codexClientModelsResponse(clientVersion))
 		h.ApplyDecisionsModelCapabilities(c, catalog, nil)
 		body, errMarshal := codexmodels.MarshalCompact(catalog)
 		if errMarshal != nil {

@@ -841,9 +841,7 @@ func (m *Manager) Publish(ctx context.Context, record Record) {
 		}
 	}
 	ctx = WithCapturedIdentity(ctx, record.APIKey, record.AccessProvider, record.IsNativeKey)
-	if m.BeforeDispatch != nil && !record.Fail.StateOnly {
-		safeInvoke(m.BeforeDispatch, ctx, record)
-	}
+	uinafBeforeDispatch(m, ctx, record)
 	if record.Detail.Measurements != nil {
 		record.Detail.Measurements = MeasurementsPtr(record.Detail.MeasurementSlice())
 	}

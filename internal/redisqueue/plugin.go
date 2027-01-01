@@ -167,8 +167,7 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		ResponseHeaders:  record.ResponseHeaders,
 	}
 
-	if Durable != nil {
-		Durable.publish(detail, usageDetail.TokenBreakdown, provider, modelName, reasoningEffort, serviceTier, apiKey)
+	if uinafPublishDurable(detail, usageDetail.TokenBreakdown, provider, modelName, reasoningEffort, serviceTier, apiKey) {
 		return
 	}
 	payload, err := json.Marshal(queuedUsageDetail{

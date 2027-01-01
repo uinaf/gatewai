@@ -103,10 +103,7 @@ func (s *Service) Run(ctx context.Context) error {
 			includeBaseline: true,
 			auths:           s.coreManager.List(),
 		})
-		// The HTTP server starts before the file watcher delivers auths, so models
-		// are registered here; otherwise the first requests find no provider.
-		s.registerModelsForAuthBatch(ctx, s.coreManager.List())
-		s.coreManager.RefreshSchedulerAll()
+		uinafRegisterStartupModels(ctx, s)
 		interval := 15 * time.Minute
 		s.coreManager.StartAutoRefresh(ctx, interval)
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
@@ -133,9 +130,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// legacy clients removed; no caches to refresh
 
-	// No AI Studio relay: any client key could open /v1/ws, register as an
-	// aistudio credential, and receive other keys' requests. Without the gateway
-	// the route, its executor, and its auths never exist.
+	// No AI Studio relay: a client key could open /v1/ws and receive other keys' requests.
 	if homeEnabled {
 		s.registerAvailableExecutors(ctx, executorRegistrationOptions{
 			includeBaseline: true,

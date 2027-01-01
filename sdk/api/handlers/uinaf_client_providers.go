@@ -210,6 +210,13 @@ func (h *BaseAPIHandler) uinafExecutionProviders(ctx context.Context, protocol, 
 	return providers, normalized, errMsg
 }
 
+func uinafAllowedProvidersOnSuccess(ctx context.Context, model string, providers []string, errMsg *interfaces.ErrorMessage) ([]string, *interfaces.ErrorMessage) {
+	if errMsg != nil {
+		return providers, errMsg
+	}
+	return uinafAllowedProviders(ctx, model, providers)
+}
+
 // Only reject a key with 403 if at least one provider could serve the request.
 func uinafAllowedProviders(ctx context.Context, model string, providers []string) ([]string, *interfaces.ErrorMessage) {
 	allowed, restricted := uinafContextProviders(ctx)

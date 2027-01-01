@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
@@ -17,7 +16,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"golang.org/x/net/context"
@@ -370,12 +368,9 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 
 	providers = RegisteredModelProviders(resolvedModelName, baseModel)
 
-	if len(providers) == 0 && !registry.GetGlobalRegistry().HasModels() {
-		if errMsg := modelsNotLoadedError(baseModel); errMsg != nil {
-			return nil, "", errMsg
-		}
+	if errMsg := uinafModelsNotLoadedError(providers, baseModel); errMsg != nil {
+		return nil, "", errMsg
 	}
-
 	if len(providers) == 0 {
 		// The client asked for a model this proxy cannot route. Report it as a request
 		// error so streaming clients receive an actionable message instead of a
@@ -411,21 +406,6 @@ func RegisteredModelProviders(modelName, baseModel string) []string {
 		}
 	}
 	return providers
-}
-
-const modelUnavailableRetryAfter = 5 * time.Second
-
-// modelsNotLoadedError reports a catalog model requested while no credential has
-// registered any model, as during startup. Retrying is correct there, so it is a 503
-// with Retry-After; a catalog model missing once routes exist stays a 400 below.
-func modelsNotLoadedError(model string) *interfaces.ErrorMessage {
-	if registry.LookupStaticModelInfo(model) == nil && registry.LookupStaticModelInfo(routeModelBaseName(model)) == nil {
-		return nil
-	}
-	return &interfaces.ErrorMessage{
-		StatusCode: http.StatusServiceUnavailable,
-		Error:      coreauth.NewModelUnavailableError("no credential serves model "+model+" yet", modelUnavailableRetryAfter),
-	}
 }
 
 func (h *BaseAPIHandler) validateImageOnlyModel(modelName string, allowImageModel bool) *interfaces.ErrorMessage {

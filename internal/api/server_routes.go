@@ -758,13 +758,7 @@ func (s *Server) handleGrokModels(c *gin.Context) {
 		}
 		models = grokModelsFromHomeEntries(entries)
 	} else {
-		infos := make([]*registry.ModelInfo, 0)
-		for _, info := range registry.GetGlobalRegistry().GetAvailableModelInfos() {
-			if info != nil && registry.UinafVisibleTo("xai", info.OwnedBy) && handlers.UinafKeyAllowsModel(c, info.ID) {
-				infos = append(infos, info)
-			}
-		}
-		models = grokModelsFromRegistryInfos(infos)
+		models = grokModelsFromRegistryInfos(uinafVisibleGrokModelInfos(c))
 	}
 	s.writeModelListResponse(c, "openai", grokbuild.BuildResponse(models))
 }

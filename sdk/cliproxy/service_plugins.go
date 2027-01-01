@@ -52,7 +52,9 @@ var registerPluginExecutors = func(host *pluginhost.Host, manager *coreauth.Mana
 
 var supportPluginHeaderValue = pluginhost.SupportPluginHeaderValue
 
-// modelRegistrationTaskHook runs in the worker before each registration.
+// modelRegistrationTaskHook, if set, runs after auth-update commits and before
+// model registration workers start. Tests use it to prove registration no longer
+// holds authUpdateMu.
 var modelRegistrationTaskHook func(authID string)
 
 // modelRegistrationTaskPostRunHook, if set, runs synchronously inside model registration

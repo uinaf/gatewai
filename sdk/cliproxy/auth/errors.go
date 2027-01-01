@@ -625,20 +625,6 @@ func newAuthUnavailableError(next, now time.Time) error {
 	return newAuthUnavailableErrorWithCauseAndSummary(next, now, nil, "")
 }
 
-// NewModelUnavailableError reports a known model that no credential serves right now.
-// It is a retryable 503 carrying Retry-After, so clients back off instead of failing.
-func NewModelUnavailableError(message string, retryAfter time.Duration) error {
-	return &authUnavailableError{
-		base: &Error{
-			Code:       "model_unavailable",
-			Message:    message,
-			Retryable:  true,
-			HTTPStatus: http.StatusServiceUnavailable,
-		},
-		retryAfter: retryAfter,
-	}
-}
-
 func newAuthUnavailableErrorWithCause(next, now time.Time, cause error) error {
 	return newAuthUnavailableErrorWithCauseAndSummary(next, now, cause, "")
 }

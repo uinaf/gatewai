@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-import { applyOverrides, mergeClientModels, mergeSections } from './apply-overlay.mjs';
+import { applyOverrides, mergeClientModels, mergeSections, removeModels } from './apply-overlay.mjs';
 
 const upstream = {
   claude: [{ id: 'claude-opus-5' }, { id: 'claude-sonnet-5' }],
@@ -80,6 +80,29 @@ test('duplicate overlay client models still reject missing inheritance templates
       { slug: 'new-model', $inherit: 'retired-template' },
     ],
   }), /\$inherit retired-template not found upstream/);
+});
+
+test('removed models leave every plan and the client list, except the client template', () => {
+  const removed = { codex: ['gpt-5.5', 'gpt-6-sol'], xai: ['grok-4.6'] };
+  const { merged, dropped } = removeModels('models.json', {
+    'codex-free': [{ id: 'gpt-5.5' }, { id: 'gpt-6-luna' }],
+    'codex-pro': [{ id: 'gpt-6-sol' }, { id: 'gpt-5.5' }],
+    xai: [{ id: 'grok-4.6' }, { id: 'grok-4.7' }],
+    copilot: [{ id: 'gpt-6-sol' }],
+  }, removed);
+  assert.deepEqual(merged, {
+    'codex-free': [{ id: 'gpt-6-luna' }], 'codex-pro': [], xai: [{ id: 'grok-4.7' }], copilot: [{ id: 'gpt-6-sol' }],
+  });
+  assert.deepEqual(dropped.sort(), ['codex/gpt-5.5', 'codex/gpt-6-sol', 'xai/grok-4.6']);
+  const client = { models: [{ slug: 'gpt-5.5' }, { slug: 'gpt-6-sol' }] };
+  assert.deepEqual(removeModels('codex_client_models.json', client, removed).merged.models, [{ slug: 'gpt-5.5' }]);
+  assert.throws(() => removeModels('models.json', { xai: [] }, { claud: ['x'] }), /claud does not exist/);
+});
+
+test('the committed catalog has no removed model', async () => {
+  const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'));
+  const { dropped } = removeModels('models.json', await read('models/models.json'), await read('removed.json'));
+  assert.deepEqual(dropped, [], 'run catalog/refresh.sh');
 });
 
 test('the committed catalog includes every overlay model', async () => {

@@ -107,6 +107,31 @@ export function mergeClientModels(upstream, overlay) {
   return { merged: out, added, skipped };
 }
 
+// The gateway uses this entry as the template for custom models, so it outlives the model.
+const clientTemplate = 'gpt-5.5';
+
+// `removed.json` lists retired models by provider. `codex` covers every plan
+// (codex-free, codex-pro, ...) and the client entries.
+export function removeModels(name, catalog, removed) {
+  const out = structuredClone(catalog);
+  const dropped = [];
+  for (const [provider, ids] of Object.entries(removed)) {
+    const keep = (key) => (model) => {
+      if (!ids.includes(model[key]) || (key === 'slug' && model.slug === clientTemplate)) return true;
+      dropped.push(`${provider}/${model[key]}`);
+      return false;
+    };
+    if (name === 'models.json') {
+      const sections = Object.keys(out).filter((s) => s === provider || s.startsWith(`${provider}-`));
+      if (sections.length === 0) throw new Error(`removed provider ${provider} does not exist upstream`);
+      for (const section of sections) out[section] = out[section].filter(keep('id'));
+    } else if (name === 'codex_client_models.json' && provider === 'codex') {
+      out.models = out.models.filter(keep('slug'));
+    }
+  }
+  return { merged: out, dropped: [...new Set(dropped)] };
+}
+
 // Catalog files and how overlay additions merge into them; null passes through.
 const files = {
   'models.json': mergeSections,
@@ -141,7 +166,8 @@ export async function main(argv) {
     throw new Error('usage: apply-overlay.mjs --upstream <dir> --overlay <dir> --out <dir>');
   }
   await mkdir(out, { recursive: true });
-  const report = { added: [], skipped: [], overridden: [] };
+  const report = { added: [], skipped: [], overridden: [], gone: [] };
+  const removed = await readOptionalJson(join(overlay, '..', 'removed.json'));
   const overrides = await readOptionalJson(join(overlay, 'overrides.json'));
   for (const name of Object.keys(overrides)) {
     if (!(name in files) || name === 'codex_client_models.json') {
@@ -163,7 +189,13 @@ export async function main(argv) {
       report.overridden.push(...corrected.applied);
       report.skipped.push(...corrected.stale);
     }
-    await write(join(out, name), catalog);
+    const pruned = removeModels(name, catalog, removed);
+    await write(join(out, name), pruned.merged);
+    if (name === 'models.json') {
+      report.gone = Object.entries(removed)
+        .flatMap(([provider, ids]) => ids.map((id) => `${provider}/${id}`))
+        .filter((id) => !pruned.dropped.includes(id) && !id.endsWith(`/${clientTemplate}`));
+    }
   }
   return report;
 }
@@ -172,6 +204,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const report = await main(process.argv.slice(2));
   console.log(`added: ${report.added.join(', ') || 'none'}`);
   console.log(`overridden: ${report.overridden.join(', ') || 'none'}`);
+  if (report.gone.length > 0) {
+    console.log(`no longer upstream, prune from removed.json: ${report.gone.join(', ')}`);
+  }
   if (report.skipped.length > 0) {
     console.log(`already upstream, prune from overlay: ${report.skipped.join(', ')}`);
   }

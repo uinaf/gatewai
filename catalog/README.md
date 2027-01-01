@@ -27,6 +27,12 @@ Add the fields to `overlay/overrides.json` under the catalog file, section and
 ID. Overrides replace top-level fields only. Use the value the live provider
 API reports, and cite the call in the pull request.
 
+## Remove a model
+
+Add its ID to [`removed.json`](removed.json) under its provider. A refresh applies
+that list last, so an import can't bring the model back. `codex` covers every plan.
+`gpt-5.5` keeps its client entry, which the gateway uses for custom models.
+
 ## Prune
 
 When a refresh prints `already upstream, prune from overlay`, delete those

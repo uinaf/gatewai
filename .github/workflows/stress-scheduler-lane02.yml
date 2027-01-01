@@ -1,0 +1,92 @@
+name: stress scheduler lane 02
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -vet=off -benchtime=50ms
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stress:
+    name: stress (${{ matrix.run }})
+    if: github.head_ref == 'ci/lane02-scheduler' && github.base_ref == 'ci/patch-layout'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Run scheduler tests under CPU load
+        run: |
+          set +e
+          start=$(date +%s)
+          scripts/tree.sh > /tmp/tree.log 2>&1
+          tree_code=$?
+          if [ $tree_code -ne 0 ]; then cat /tmp/tree.log; exit $tree_code; fi
+          cd tree
+          go test -c -o /tmp/pluginhost.test ./internal/pluginhost
+          compile_code=$?
+          if [ $compile_code -ne 0 ]; then exit $compile_code; fi
+
+          pids=""
+          for i in $(seq 1 8); do yes > /dev/null & pids="$pids $!"; done
+          trap 'kill $pids 2>/dev/null || true' EXIT
+
+          /tmp/pluginhost.test -test.run '^TestHostSchedulerDiscoveryConsistentDuringHotReloadPublish$' -test.count=5000 > /tmp/natural.txt 2>/dev/null
+          natural_code=$?
+          natural_failed=$(grep -c '^--- FAIL: TestHostSchedulerDiscoveryConsistentDuringHotReloadPublish' /tmp/natural.txt)
+
+          forced_total=0
+          forced_failed=0
+          forced_code=0
+          if /tmp/pluginhost.test -test.list '^TestUinafSchedulerPickRetriesThroughSecondHotReload$' 2>/dev/null | grep -q '^TestUinafSchedulerPickRetriesThroughSecondHotReload$'; then
+            forced_total=1000
+            /tmp/pluginhost.test -test.run '^TestUinafSchedulerPickRetriesThroughSecondHotReload$' -test.count=$forced_total > /tmp/forced.txt 2>/dev/null
+            forced_code=$?
+            forced_failed=$(grep -c '^--- FAIL: TestUinafSchedulerPickRetriesThroughSecondHotReload' /tmp/forced.txt)
+          fi
+
+          lifecycle_total=100
+          /tmp/pluginhost.test -test.run '^(TestHostApplyConfigRejectedReconfigurePreservesPreviousCapabilities|TestHostApplyConfigReconfigurePostAcceptFailureRequiresRollback|TestHostPickAuthWaitsForHotReloadReplacement|TestHostPickAuthRetriesMidCallRejectionDuringHotReload|TestManagerExecuteHotReloadFromSingleTierToAcrossPriorities|TestHostApplyConfigPluginDirReadErrorPreservesSnapshot)$' -test.count=$lifecycle_total > /tmp/lifecycle.txt 2>/dev/null
+          lifecycle_code=$?
+          lifecycle_failed=$(grep -c '^--- FAIL:' /tmp/lifecycle.txt)
+
+          elapsed=$(( $(date +%s) - start ))
+          {
+            echo "tree=$tree_code compile=$compile_code elapsed=${elapsed}s"
+            echo "natural total=5000 failed=$natural_failed exit=$natural_code"
+            echo "forced total=$forced_total failed=$forced_failed exit=$forced_code"
+            echo "lifecycle total=$lifecycle_total failed=$lifecycle_failed exit=$lifecycle_code"
+          } | tee /tmp/stress-summary.txt
+          if [ $tree_code -ne 0 ] || [ $compile_code -ne 0 ] || [ $natural_failed -ne 0 ] || [ $forced_failed -ne 0 ] || [ $lifecycle_failed -ne 0 ]; then exit 1; fi
+      - name: Keep failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stress-scheduler-${{ github.run_id }}-${{ matrix.run }}
+          path: |
+            /tmp/stress-summary.txt
+            /tmp/natural.txt
+            /tmp/forced.txt
+            /tmp/lifecycle.txt
+            /tmp/tree.log
+          if-no-files-found: ignore
+          retention-days: 7

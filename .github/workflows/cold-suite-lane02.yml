@@ -62,7 +62,7 @@ jobs:
           fi
           elapsed=$(( $(date +%s) - start ))
           echo "tree=$tree_code vet=$vet_code test=$test_code build=$build_code sums=$sums_code elapsed=${elapsed}s" | tee /tmp/run-summary.txt
-          python3 - <<'PY'
+          TREE_CODE=$tree_code VET_CODE=$vet_code BUILD_CODE=$build_code SUMS_CODE=$sums_code python3 - <<'PY'
           import collections, json, os
           tests = collections.defaultdict(lambda: {"status": None, "elapsed": 0.0, "output": []})
           pkg_status = {}
@@ -124,14 +124,14 @@ jobs:
               lines.append("")
               lines.append("===== NON-JSON OUTPUT =====")
               lines.extend(build_output["<non-json>"])
+          codes = {"tree": os.environ.get("TREE_CODE"), "vet": os.environ.get("VET_CODE"), "build": os.environ.get("BUILD_CODE"), "sums": os.environ.get("SUMS_CODE")}
           for name in ("tree", "vet", "build", "sums"):
               path = f"/tmp/{name}.log"
-              code = {"tree": "tree_code", "vet": "vet_code", "build": "build_code", "sums": "sums_code"}[name]
-              if os.path.exists(path):
+              if codes[name] != "0" and os.path.exists(path):
                   body = open(path, errors="replace").read()
                   if body.strip():
                       lines.append("")
-                      lines.append(f"===== {name.upper()} OUTPUT =====")
+                      lines.append(f"===== {name.upper()} OUTPUT (exit {codes[name]}) =====")
                       lines.append(body)
           text = "\n".join(lines) + "\n"
           with open("/tmp/failed-tests.txt", "w") as fh:

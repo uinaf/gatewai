@@ -33,7 +33,7 @@ jobs:
       - run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/gateway" ./cmd/server
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.1
+          node-version-file: console/.node-version
           package-manager-cache: false
       - name: Verify the web UI
         working-directory: console
@@ -56,5 +56,6 @@ jobs:
       - name: Smoke test the console image
         working-directory: console
         run: |
-          docker build --tag gatewai-console:ci .
+          test "$(grep -Fc "node:\${NODE_VERSION}-bookworm-slim" Dockerfile)" -eq 2
+          docker build --build-arg NODE_VERSION="$(cat .node-version)" --tag gatewai-console:ci .
           pnpm run smoke gatewai-console:ci

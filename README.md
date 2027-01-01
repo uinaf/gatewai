@@ -11,7 +11,7 @@ up requests in the ledger and see which alerts fired.
 
 ## Run locally
 
-With Go 1.26.10 or later, build from the repository root:
+With the Go version in [go.mod](go.mod), build from the repository root:
 
 ```sh
 go build -o cli-proxy-api ./cmd/server

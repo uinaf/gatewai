@@ -16,7 +16,7 @@ connects to `http://127.0.0.1:8317/v8/management`. Keep `HOST=127.0.0.1`:
 the console has no login and the image otherwise listens on all interfaces.
 
 ```bash
-docker build -t gatewai-console:local .
+docker build --build-arg NODE_VERSION="$(cat .node-version)" -t gatewai-console:local .
 docker run --rm --network host --read-only --tmpfs /tmp \
   -e HOST=127.0.0.1 \
   -v gatewai-console-data:/data \
@@ -92,7 +92,8 @@ Older gateways without queue metrics continue one batch per pass.
 
 ## Develop
 
-Use Node 26 and the pnpm version in `package.json`. Run `lefthook install`
+Use the Node version in [.node-version](.node-version) and the pnpm version in
+[package.json](package.json). Run `lefthook install`
 from the repository root for staged-file checks. Run the commands below from `console/`.
 Set `GATEWAI_COLLECT=false` in `.env.local` when another console is collecting
 from the same gateway.
@@ -111,7 +112,7 @@ Run the [development checks](AGENTS.md#delivery) or test the image locally:
 
 ```bash
 pnpm run verify
-docker build -t gatewai-console:local .
+docker build --build-arg NODE_VERSION="$(cat .node-version)" -t gatewai-console:local .
 pnpm run smoke gatewai-console:local
 ```
 

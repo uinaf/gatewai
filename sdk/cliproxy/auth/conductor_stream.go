@@ -297,19 +297,6 @@ func shouldRecordCanceledStreamError(provider string, err error, pairedTerminalE
 	return pairedTerminalError && shouldRecordCanceledPairedTerminalError(err)
 }
 
-// isMarkedAIStudioMalformedCall reports a marked AI Studio malformed function
-// call. If the client cancels before the paired error event is delivered, the
-// structured 502 arrives without PairedTerminalError and only the marker
-// identifies it.
-func isMarkedAIStudioMalformedCall(provider string, err error) bool {
-	if provider != "aistudio" || err == nil ||
-		statusCodeFromError(err) != http.StatusBadGateway || errorCodeFromError(err) != ErrorCodeTransientTransport {
-		return false
-	}
-	var marker interface{ IsAIStudioMalformedFunctionCall() bool }
-	return errors.As(err, &marker) && marker.IsAIStudioMalformedFunctionCall()
-}
-
 // recordCanceledUpstreamCooldown keeps an upstream-confirmed cooldown or
 // terminal credential error (RetryAfter, 403 TOS_VIOLATION, or 401/400
 // invalid_grant) when the request context was canceled while the executor was
@@ -350,7 +337,6 @@ func (m *Manager) recordCanceledUpstreamFailureWithStateOnly(ctx context.Context
 // When pairedTerminalError is true (or a drained chunk carries PairedTerminalError),
 // a paired non-cancellation StreamChunk.Err is also preserved so post-error
 // client cancellation cannot drop failure accounting.
-// Once the stream has started, a marked AI Studio malformed call counts as paired.
 // It returns true when an already-buffered error was recorded synchronously.
 func (m *Manager) drainCanceledStreamChunks(
 	ctx context.Context,

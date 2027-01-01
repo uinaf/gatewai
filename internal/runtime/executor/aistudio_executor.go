@@ -32,13 +32,6 @@ type AIStudioExecutor struct {
 	cfg      *config.Config
 }
 
-// The Claude translator produced an error event. Keep its terminal cause
-// distinguishable from other zero-output 502s even if the client disconnects.
-type aiStudioMalformedFunctionCall struct{ statusErr }
-
-func (e aiStudioMalformedFunctionCall) Unwrap() error                       { return e.statusErr }
-func (aiStudioMalformedFunctionCall) IsAIStudioMalformedFunctionCall() bool { return true }
-
 // NewAIStudioExecutor creates a new AI Studio executor instance.
 //
 // Parameters:
@@ -459,31 +452,17 @@ func (e *AIStudioExecutor) consumeStream(
 		metadataLogged := false
 		zeroOutputGuard := helps.NewGeminiZeroOutputStreamGuard(false, responseFormat)
 		failZeroOutput := func(finishReason string) bool {
-			// Preserve the marked error captured from the translated event.
-			if _, marked := streamErr.(aiStudioMalformedFunctionCall); !marked {
-				streamErr = newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
-			}
+			streamErr = uinafZeroOutputStatusErr(streamErr, responseFormat, finishReason)
 			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 			_ = helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out)
 			return false
 		}
 		translateCtx := context.WithValue(ctx, "alt", opts.Alt)
-		captureClaudeError := func(frame []byte, lines [][]byte) {
-			helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
-				// Grounding chunks count as visible to the zero-output guard,
-				// but Claude can still emit an error for a textless candidate.
-				reason := ojson.GetBytesNoCopy(helps.JSONPayload(frame), "candidates.0.finishReason").String()
-				if strings.EqualFold(strings.TrimSpace(reason), "MALFORMED_FUNCTION_CALL") {
-					return aiStudioMalformedFunctionCall{newGeminiZeroOutputStatusErr(msg)}
-				}
-				return newGeminiTranslatedClaudeErrorStatusErr(msg)
-			})
-		}
 		emitRelayFrame := func(frame []byte) bool {
 			filtered := helps.FilterSSEUsageMetadata(frame)
 			lines := helps.TranslateStreamWithClaudeInputTokens(translateCtx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, filtered, &param, claudeInputTokens)
 			helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
-			captureClaudeError(frame, lines)
+			uinafCaptureClaudeError(responseFormat, frame, lines, &streamErr)
 			if replayAccumulator != nil && replayAccumulator.terminal && !replayCommitted && antigravityStreamChunksHaveTerminalCommitEvent(lines) {
 				commitReplay()
 			}
@@ -715,7 +694,7 @@ func (e *AIStudioExecutor) consumeStream(
 				}
 				lines := helps.TranslateStreamWithClaudeInputTokens(translateCtx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, event.Payload, &param, claudeInputTokens)
 				helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
-				captureClaudeError(event.Payload, lines)
+				uinafCaptureClaudeError(responseFormat, event.Payload, lines, &streamErr)
 				commitReplay()
 				for i := range lines {
 					chunk := cliproxyexecutor.StreamChunk{

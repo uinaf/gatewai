@@ -23,7 +23,14 @@ func TestUinafEmbeddedCatalogsAreValid(t *testing.T) {
 	}
 }
 
+func enableUinafEmbedOnlyCatalogs(t *testing.T) {
+	t.Helper()
+	SetUinafEmbedOnlyCatalogs(true)
+	t.Cleanup(func() { SetUinafEmbedOnlyCatalogs(false) })
+}
+
 func TestUinafDefaultCatalogSourceIsEmbedded(t *testing.T) {
+	enableUinafEmbedOnlyCatalogs(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	fetched := make(chan string, 1)
@@ -45,7 +52,24 @@ func TestUinafDefaultCatalogSourceIsEmbedded(t *testing.T) {
 	}
 }
 
+func TestUinafCatalogSourceSwitch(t *testing.T) {
+	SetUinafEmbedOnlyCatalogs(false)
+	t.Cleanup(func() { SetUinafEmbedOnlyCatalogs(false) })
+	if got := uinafCatalogSource(""); got != "" {
+		t.Fatalf("disabled default source = %q, want empty", got)
+	}
+	SetUinafEmbedOnlyCatalogs(true)
+	if got := uinafCatalogSource(""); got != embeddedCatalogSource {
+		t.Fatalf("enabled default source = %q, want %q", got, embeddedCatalogSource)
+	}
+	const custom = "https://example.com/models.json"
+	if got := uinafCatalogSource(custom); got != custom {
+		t.Fatalf("explicit source = %q, want %q", got, custom)
+	}
+}
+
 func TestUinafOnDemandCatalogSources(t *testing.T) {
+	enableUinafEmbedOnlyCatalogs(t)
 	dir := t.TempDir()
 	write := func(name, data string) string {
 		t.Helper()

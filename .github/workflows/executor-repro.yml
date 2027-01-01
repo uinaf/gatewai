@@ -1,0 +1,53 @@
+name: Executor close-idle repro
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  repro:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [without, with]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read Node version from Dockerfile
+        id: node
+        run: |
+          version=$(sed -nE 's/^FROM .*node:([0-9.]+)-.*/\1/p' console/Dockerfile | sort -u)
+          test -n "$version"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: go-${{ hashFiles('.go-version') }}-${{ github.run_id }}
+          restore-keys: go-${{ hashFiles('.go-version') }}-
+      - run: git submodule update --init --depth 1
+      - run: scripts/tree.sh
+      - name: Apply ${{ matrix.variant }} reproduction patch
+        run: git -C tree apply "../.github/repro/${{ matrix.variant }}.patch"
+      - name: Run target empty-stream subtest
+        working-directory: tree
+        run: go test -v -count=1 ./internal/runtime/executor -run '^TestXAIExecutorExecuteCustomApplyPatchEmptyAndIncompleteStreamsDoNotCooldown$/^empty_stream_with_custom_apply_patch$'

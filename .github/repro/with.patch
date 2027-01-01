@@ -1,0 +1,45 @@
+--- a/internal/runtime/executor/xai_executor_test.go
++++ b/internal/runtime/executor/xai_executor_test.go
+@@ -9,6 +9,7 @@
+ 	"io"
+ 	"net/http"
+ 	"net/http/httptest"
++	"net/http/httptrace"
+ 	"runtime"
+ 	"strings"
+ 	"sync/atomic"
+@@ -8516,6 +8517,16 @@
+ 				_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"grok-4.7\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\"}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n")
+ 			}))
+ 			defer server.Close()
++			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", server.Client().Transport)
++			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
++				PutIdleConn: func(err error) {
++					if err != nil {
++						return
++					}
++					http.DefaultTransport.(*http.Transport).CloseIdleConnections()
++					time.Sleep(50 * time.Millisecond)
++				},
++			})
+ 
+ 			manager := cliproxyauth.NewManager(nil, &cliproxyauth.RoundRobinSelector{}, nil)
+ 			manager.RegisterExecutor(NewXAIExecutor(&config.Config{}))
+@@ -8544,7 +8555,7 @@
+ 				Stream:          false,
+ 			}
+ 
+-			_, errFirst := manager.Execute(context.Background(), []string{"xai"}, cliproxyexecutor.Request{
++			_, errFirst := manager.Execute(ctx, []string{"xai"}, cliproxyexecutor.Request{
+ 				Model:   "grok-4.7",
+ 				Payload: payload,
+ 			}, opts)
+@@ -8568,7 +8579,7 @@
+ 				t.Fatalf("first error %T (%v) must implement IsRequestScoped() = true", errFirst, errFirst)
+ 			}
+ 
+-			resp, errSecond := manager.Execute(context.Background(), []string{"xai"}, cliproxyexecutor.Request{
++			resp, errSecond := manager.Execute(ctx, []string{"xai"}, cliproxyexecutor.Request{
+ 				Model:   "grok-4.7",
+ 				Payload: payload,
+ 			}, opts)

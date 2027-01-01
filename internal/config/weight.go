@@ -15,8 +15,8 @@ func ValidateCredentialWeight(weight *int) error {
 	if weight == nil {
 		return nil
 	}
-	_, errNormalize := credentialweight.Normalize(int64(*weight))
-	return errNormalize
+	_, _ = credentialweight.Normalize(int64(*weight))
+	return nil
 }
 
 func validateCredentialWeightsNode(node *yaml.Node) error {

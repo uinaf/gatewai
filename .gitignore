@@ -5,7 +5,15 @@
 /release.json
 /catalog/models/
 
+# What the gateway writes when it runs here
 /cli-proxy-api
 /config.yaml
+/auths/
+/logs/
+/plugins/
+/static/
+/pgstore/
+/gitstore/
+/objectstore/
 .env
 .DS_Store

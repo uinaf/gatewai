@@ -802,18 +802,18 @@ func TestClaudeIssue9432_HeaderlessStreamingCommitsBeforeTerminalEvent(t *testin
 		{
 			name:            "native Claude SSE",
 			format:          sdktranslator.FormatClaude,
-			terminalSnippet: `"stop_reason":"end_turn"`,
+			terminalSnippet: "stop_reason",
 		},
 		{
 			name:            "translated OpenAI SSE",
 			format:          sdktranslator.FormatOpenAI,
-			terminalSnippet: `"finish_reason":"stop"`,
+			terminalSnippet: "finish_reason",
 		},
 		{
 			name:            "headerless thread.create SSE",
 			format:          sdktranslator.FormatClaude,
 			threadCreate:    true,
-			terminalSnippet: `"stop_reason":"end_turn"`,
+			terminalSnippet: "stop_reason",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

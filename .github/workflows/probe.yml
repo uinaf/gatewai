@@ -1,0 +1,114 @@
+name: Probe
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CACHE_MODE: empty
+  GOFLAGS: -vet=off -benchtime=50ms
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    name: probe (${{ matrix.variant }} ${{ matrix.repeat }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: base, repeat: 1 }
+          - { variant: base, repeat: 2 }
+          - { variant: base, repeat: 3 }
+          - { variant: nice, repeat: 1 }
+          - { variant: nice, repeat: 2 }
+          - { variant: nice, repeat: 3 }
+          - { variant: moved, repeat: 1 }
+          - { variant: moved, repeat: 2 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read Node version from Dockerfile
+        id: node
+        run: |
+          version=$(sed -nE 's/^FROM .*node:([0-9.]+)-.*/\1/p' console/Dockerfile | sort -u)
+          test -n "$version"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - parallel:
+          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+            with:
+              node-version: ${{ steps.node.outputs.version }}
+              package-manager-cache: false
+          - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+            with:
+              go-version-file: .go-version
+              cache: false
+          - if: ${{ env.CACHE_MODE == 'warm' }}
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                /home/runner/go/pkg/mod
+                /home/runner/.cache/go-build
+              key: go-${{ hashFiles('.go-version') }}-${{ github.run_id }}
+              restore-keys: go-${{ hashFiles('.go-version') }}-
+      - name: Apply our patches to CLIProxyAPI
+        run: |
+          git submodule update --init --depth 1
+          scripts/tree.sh
+      - parallel:
+          - run: node --test catalog/*.test.mjs
+          - name: Verify the web UI
+            working-directory: console
+            run: |
+              npm install --global "$(node -p 'require("./package.json").packageManager')"
+              pnpm install --frozen-lockfile
+              pnpm run verify
+          - name: Build and smoke test the console image
+            working-directory: console
+            run: |
+              docker build --tag gatewai-console:ci .
+              node scripts/smoke.ts gatewai-console:ci
+          - name: Build the API binary (overlapped)
+            if: matrix.variant == 'base' || matrix.variant == 'nice'
+            working-directory: tree
+            env:
+              VERSION: dev
+            run: |
+              mkdir "$RUNNER_TEMP/api"
+              if [[ "${{ matrix.variant }}" == "nice" ]]; then
+                CGO_ENABLED=0 nice -n 19 go build -overlay ../release.json -trimpath -buildvcs=false \
+                  -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
+                  -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
+              else
+                CGO_ENABLED=0 go build -overlay ../release.json -trimpath -buildvcs=false \
+                  -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
+                  -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
+              fi
+              cp config.example.yaml "$RUNNER_TEMP/api/"
+      - name: Build the API binary (after web tests)
+        if: matrix.variant == 'moved'
+        working-directory: tree
+        env:
+          VERSION: dev
+        run: |
+          mkdir "$RUNNER_TEMP/api"
+          CGO_ENABLED=0 go build -overlay ../release.json -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
+            -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
+          cp config.example.yaml "$RUNNER_TEMP/api/"
+      - name: Seed Go cache
+        if: always() && env.CACHE_MODE == 'empty' && matrix.variant == 'base' && matrix.repeat == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: go-${{ hashFiles('.go-version') }}-${{ github.run_id }}

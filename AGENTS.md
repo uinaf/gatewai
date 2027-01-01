@@ -1,6 +1,6 @@
 # AGENTS.md
 
-gatewai is a fork of CLIProxyAPI with a web UI. Use the Go version in [go.mod](go.mod).
+gatewai is a fork of CLIProxyAPI with a web UI. Use the Go version in [.go-version](.go-version).
 
 ## Repository
 - Fork: https://github.com/uinaf/gatewai

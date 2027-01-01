@@ -1233,7 +1233,7 @@ func TestRefreshPluginModels_StaticExecutorWithRealAuthsReplacesAndClearsAuthMod
 		}
 	}
 	svc.pluginModelRefreshMu.Unlock()
-	_, errClearCanceled := svc.RefreshPluginModels(cancelClearCtx, pluginID)
+	_, errClearCanceled := svc.refreshPluginModelsOnce(cancelClearCtx, pluginID)
 	svc.pluginModelRefreshMu.Lock()
 	svc.pluginModelRefreshAfterStaticHook = nil
 	svc.pluginModelRefreshMu.Unlock()

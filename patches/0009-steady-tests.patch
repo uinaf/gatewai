@@ -250,6 +250,95 @@ index 78f694fe33e0f773c386e48064b362ab4f60718e..330269ebf144da38608501e0511d6fe5
  	for _, size := range []int{MaxRawPayloadBytes, MaxRawPayloadBytes + 1, MaxInboundFrameBytes - 6, MaxInboundFrameBytes - 5} {
  		raw := append([]byte{ProtocolVersion1, PayloadTypeBinary, 1, 1, 'c', 's'}, make([]byte, size)...)
  		written := make(chan error, 1)
+diff --git a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go b/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
+index 80a4592dda23397cc0eaf961d9301934da573803..01933db0fee5c27e9c8bf1c5bd6060819d89c49a 100644
+--- a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
++++ b/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
+@@ -1471,13 +1471,16 @@ func TestResponsesWebsocketPinnedContinuationMidStreamOverloadStreamFirstRaceRep
+ 	replayPaused := make(chan struct{})
+ 	releaseReplay := make(chan struct{})
+ 	disconnectDone := make(chan struct{})
++	var disconnectArmed atomic.Bool
+ 
+ 	beforeReplayHook := func() {
+ 		close(replayPaused)
+ 		<-releaseReplay
+ 	}
+ 	afterDisconnectHook := func() {
+-		close(disconnectDone)
++		if disconnectArmed.CompareAndSwap(true, false) {
++			close(disconnectDone)
++		}
+ 	}
+ 	responsesWebsocketBeforeReplayCloseHook.Store(&beforeReplayHook)
+ 	responsesWebsocketAfterDisconnectSubscriberHook.Store(&afterDisconnectHook)
+@@ -1564,6 +1567,7 @@ func TestResponsesWebsocketPinnedContinuationMidStreamOverloadStreamFirstRaceRep
+ 
+ 	// Fire disconnectCh while the handler is paused in that exact window and wait for
+ 	// the disconnect subscriber to finish before releasing the 1012 replay close.
++	disconnectArmed.Store(true)
+ 	exec.TriggerDisconnect(sessionID, overloadErr)
+ 	select {
+ 	case <-disconnectDone:
+diff --git a/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go b/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go
+index be4bc634c035d7dce7c7aee35cf313c2935d08bf..7f2ca30b079a0effdc25ce6cac7a673d45d8c831 100644
+--- a/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go
++++ b/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+ 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+ 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+ 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+ )
+@@ -35,6 +36,7 @@ type prewarmSessionTrackingExecutor struct {
+ 	requiredUpstreamWS []bool
+ 	closedSessionIDs   []string
+ 	disconnectChans    map[string]chan error
++	lastStream         context.Context
+ 	responseIDPrefix   string
+ }
+ 
+@@ -47,6 +49,7 @@ func (e *prewarmSessionTrackingExecutor) Execute(context.Context, *coreauth.Auth
+ func (e *prewarmSessionTrackingExecutor) ExecuteStream(ctx context.Context, _ *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+ 	e.mu.Lock()
+ 	e.streamCalls++
++	e.lastStream = ctx
+ 	callNum := e.streamCalls
+ 	e.payloads = append(e.payloads, bytes.Clone(req.Payload))
+ 	e.models = append(e.models, req.Model)
+@@ -736,7 +739,29 @@ func TestResponsesWebsocketLocalPrewarmAfterWSSwitchToPluginRoute(t *testing.T)
+ 			t.Fatalf("turn 3 type = %q, want %q", got, wsEventTypeCompleted)
+ 		}
+ 
+-		// Trigger an upstream disconnect on the replacement session channel and verify downstream receives 1009.
++		// Reading the completed frame can race the server releasing its write lock.
++		// A disconnect during a write intentionally closes without a close frame.
++		codexExec.mu.Lock()
++		stream := codexExec.lastStream
++		calls := codexExec.streamCalls
++		codexExec.mu.Unlock()
++		if calls != 2 || !usage.StreamDeliveryTracked(stream) {
++			t.Fatalf("expected tracked delivery for the replacement stream, got %d calls", calls)
++		}
++		delivered := make(chan error, 1)
++		go func() {
++			err, _ := usage.WaitStreamDelivery(stream)
++			delivered <- err
++		}()
++		select {
++		case err := <-delivered:
++			if err != nil {
++				t.Fatalf("turn 3 delivery: %v", err)
++			}
++		case <-time.After(5 * time.Second):
++			t.Fatal("waiting for turn 3 delivery")
++		}
++
+ 		if !codexExec.triggerDisconnect(upstreamSessionID, &websocket.CloseError{
+ 			Code: websocket.CloseMessageTooBig,
+ 			Text: "upstream message too big",
 diff --git a/sdk/api/handlers/openai/openai_responses_websocket_test.go b/sdk/api/handlers/openai/openai_responses_websocket_test.go
 index 580f84797962d3af140d18de3b284c0bf7548fd3..55e0b2579b7dbc379f5a466cb470f6d5f5f01f98 100644
 --- a/sdk/api/handlers/openai/openai_responses_websocket_test.go
@@ -293,3 +382,24 @@ index e162d0bb57bef3aa20c34eba24911b8068496720..947f0c4162759e16d1b64f4bfbe43ff8
  	svc.pluginModelRefreshMu.Lock()
  	svc.pluginModelRefreshAfterStaticHook = nil
  	svc.pluginModelRefreshMu.Unlock()
+diff --git a/sdk/cliproxy/service_auth_sync_test.go b/sdk/cliproxy/service_auth_sync_test.go
+index 25bd202118e71f7b0344e0025da1b08913bfb72d..deca562b8b6ecc8af39c46a9a35aad0f1b666183 100644
+--- a/sdk/cliproxy/service_auth_sync_test.go
++++ b/sdk/cliproxy/service_auth_sync_test.go
+@@ -1046,15 +1046,8 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
+ 
+ 	bStarted := make(chan struct{})
+ 	bBlock := make(chan struct{})
+-	var started atomic.Int32
+-	modelRegistrationTaskHook = func() {
+-		if started.Add(1) == 2 {
+-			close(bStarted)
+-			<-bBlock
+-		}
+-	}
++	authB.Runtime = &uinafBlockingRuntime{started: bStarted, release: bBlock}
+ 	t.Cleanup(func() {
+-		modelRegistrationTaskHook = nil
+ 		select {
+ 		case <-bBlock:
+ 		default:

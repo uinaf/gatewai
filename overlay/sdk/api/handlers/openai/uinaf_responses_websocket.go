@@ -4,43 +4,11 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
-
-// Tests coordinate replay and disconnect on a single upgraded connection.
-type responsesWebsocketReplayHooks struct {
-	beforeReplayClose         func()
-	afterDisconnectSubscriber func()
-}
-
-// ResponsesWebsocket upgrades an incoming HTTP request to a websocket connection.
-func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
-	h.responsesWebsocket(c, responsesWebsocketReplayHooks{})
-}
-
-func (h responsesWebsocketReplayHooks) beforeReplayCloseRun() {
-	if h.beforeReplayClose != nil {
-		h.beforeReplayClose()
-		return
-	}
-	if hook := responsesWebsocketBeforeReplayCloseHook.Load(); hook != nil && *hook != nil {
-		(*hook)()
-	}
-}
-
-func (h responsesWebsocketReplayHooks) afterDisconnectSubscriberRun() {
-	if h.afterDisconnectSubscriber != nil {
-		h.afterDisconnectSubscriber()
-		return
-	}
-	if hook := responsesWebsocketAfterDisconnectSubscriberHook.Load(); hook != nil && *hook != nil {
-		(*hook)()
-	}
-}
 
 // uinafUpstreamWebsocketMessageTooBig reports whether the upstream websocket rejected a request message as too big (1009).
 func uinafUpstreamWebsocketMessageTooBig(err error) bool {

@@ -1,0 +1,120 @@
+name: cold full-suite flakes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -vet=off -benchtime=50ms
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cold:
+    name: cold full suite (${{ matrix.run }})
+    if: github.head_ref == 'ci/lane02-cold-flakes'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Empty Go caches
+        run: go clean -cache -testcache
+      - name: Run full suite cold
+        run: |
+          set +e
+          start=$(date +%s)
+          go test -json ./... > /tmp/test.json 2>&1
+          code=$?
+          echo "exit=$code elapsed=$(( $(date +%s) - start ))s" | tee /tmp/run-summary.txt
+          python3 - <<'PY'
+          import collections, json
+          tests = collections.defaultdict(lambda: {"status": None, "elapsed": 0.0, "output": []})
+          pkg_status = {}
+          pkg_output = collections.defaultdict(list)
+          build_output = collections.defaultdict(list)
+          with open("/tmp/test.json", errors="replace") as fh:
+              for raw in fh:
+                  line = raw.rstrip("\n")
+                  try:
+                      ev = json.loads(line)
+                  except Exception:
+                      build_output["<non-json>"].append(line)
+                      continue
+                  act = ev.get("Action")
+                  pkg = ev.get("Package") or ev.get("ImportPath") or ""
+                  test = ev.get("Test")
+                  if act == "output" and "Output" in ev:
+                      out = ev["Output"]
+                      if test:
+                          tests[(pkg, test)]["output"].append(out)
+                      elif pkg:
+                          pkg_output[pkg].append(out)
+                  elif act in ("build-output", "build-fail") and "Output" in ev:
+                      build_output[pkg].append(ev["Output"])
+                  elif act in ("pass", "fail", "skip") and test:
+                      tests[(pkg, test)]["status"] = act
+                      tests[(pkg, test)]["elapsed"] = ev.get("Elapsed", 0.0)
+                  elif act in ("pass", "fail", "skip") and pkg:
+                      pkg_status[pkg] = act
+          failed_tests = sorted(k for k, v in tests.items() if v["status"] == "fail")
+          failed_pkgs = sorted(k for k, v in pkg_status.items() if v == "fail")
+          passed_pkgs = sum(1 for v in pkg_status.values() if v == "pass")
+          lines = []
+          lines.append(f"failed packages: {len(failed_pkgs)} passed packages: {passed_pkgs}")
+          lines.append("failed tests:")
+          for pkg, test in failed_tests:
+              lines.append(f"  {pkg} {test}")
+          for pkg, test in failed_tests:
+              info = tests[(pkg, test)]
+              lines.append("")
+              lines.append(f"===== FAIL {pkg} {test} elapsed={info['elapsed']} =====")
+              lines.extend(info["output"])
+              for (p2, t2), info2 in sorted(tests.items()):
+                  if p2 == pkg and t2.startswith(test + "/"):
+                      lines.append(f"----- subtest {t2} -----")
+                      lines.extend(info2["output"])
+          for pkg in failed_pkgs:
+              if any(p == pkg for p, _ in failed_tests):
+                  continue
+              lines.append("")
+              lines.append(f"===== FAIL PACKAGE {pkg} =====")
+              lines.extend(pkg_output.get(pkg, []))
+              lines.extend(build_output.get(pkg, []))
+          if build_output.get("<non-json>"):
+              lines.append("")
+              lines.append("===== NON-JSON OUTPUT =====")
+              lines.extend(build_output["<non-json>"])
+          text = "\n".join(lines) + "\n"
+          with open("/tmp/failed-tests.txt", "w") as fh:
+              fh.write(text)
+          print(f"failed packages: {failed_pkgs}")
+          print(f"failed tests ({len(failed_tests)}): {[t for _, t in failed_tests]}")
+          print(text[:20000])
+          PY
+          exit $code
+      - name: Keep failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cold-${{ github.run_id }}-${{ matrix.run }}
+          path: |
+            /tmp/failed-tests.txt
+            /tmp/run-summary.txt
+          if-no-files-found: ignore
+          retention-days: 7

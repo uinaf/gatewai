@@ -2,7 +2,7 @@ name: gatewai-api
 
 services:
   gatewai-api:
-    image: ghcr.io/uinaf/gatewai/api:8.2.0.2@sha256:2961fa25b2bdb3c14e0016d88134bfbd30b135425cfb2725de2c663c1efd598c
+    image: ghcr.io/uinaf/gatewai/api:8.2.0.3@sha256:b2cb22e3e81f71d10930487b52bc1913d6ba8976f07ea81bfdf79faf5941ac5b
     command:
       - /bin/sh
       - -c

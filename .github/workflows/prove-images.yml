@@ -34,7 +34,7 @@ jobs:
           else
             echo "(no docker config)"
           fi
-          api_ref='ghcr.io/uinaf/gatewai/api:8.2.0.2@sha256:2961fa25b2bdb3c14e0016d88134bfbd30b135425cfb2725de2c663c1efd598c'
+          api_ref='ghcr.io/uinaf/gatewai/api:8.2.0.3@sha256:b2cb22e3e81f71d10930487b52bc1913d6ba8976f07ea81bfdf79faf5941ac5b'
           console_ref='ghcr.io/uinaf/gatewai/console:8.2.0.2@sha256:425c0fecd3eab68fef4a3ee0dc367341f4410e057aa965a5fa5a183d9fef1368'
           echo "$api_ref" > "$RUNNER_TEMP/api_ref"
           echo "$console_ref" > "$RUNNER_TEMP/console_ref"
@@ -76,7 +76,7 @@ jobs:
           cp .tmp-image-proof/gatewai-console-compose.yaml "$console/compose.yaml"
           cp .tmp-image-proof/gatewai-api-config.yaml.j2 "$api/config.template.yaml"
           cp .tmp-image-proof/gatewai-console-alerts.json "$console/alerts.json"
-          echo "554b0a0fe1b97abbba346ac4b97e1a589c481ba5d36d61a7d957183cb15bd0c0  $api/compose.yaml" | sha256sum -c -
+          echo "e826eebf32a7912809b09219e76b3dc367d6d92c298dacc9b94407cc967acec3  $api/compose.yaml" | sha256sum -c -
           echo "564958b1ef3b6244c7f1726529fba7d767c6f17d87ea5e4b3810bb06493ae69a  $console/compose.yaml" | sha256sum -c -
           echo "19de49a03dbf275dd644379b3cba0c4d89a4c8ef97c1d8ce27fc0c34edb7187f  $api/config.template.yaml" | sha256sum -c -
           echo "d2e64eb11733a0b8442d1892ee628229f400ff564d59bfbc48db3426ca14e311  $console/alerts.json" | sha256sum -c -

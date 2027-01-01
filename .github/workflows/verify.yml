@@ -81,10 +81,11 @@ jobs:
       - run: bash .github/scripts/test-sync-upstream.sh
       - run: bash .github/scripts/test-plan-release.sh
       - run: node --test catalog/*.test.mjs
+      - uses: uinaf/.github/.github/actions/scan@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
       # The web tests time out when other work shares the machine, even unpacking the Go cache.
       - name: Verify the web UI
         working-directory: console
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] package.json pins this version
           npm install --global "$(node -p 'require("./package.json").packageManager')"
           pnpm install --frozen-lockfile
           pnpm run verify

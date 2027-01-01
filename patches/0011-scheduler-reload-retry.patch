@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: gatewai <gatewai@localhost>
+Date: Fri, 1 Jan 2027 21:59:31 +0300
+Subject: [PATCH] scheduler-reload-retry
+
+Retry scheduler picks across repeated hot reloads instead of returning an unhandled result from a stale retry.
+
+diff --git a/internal/pluginhost/scheduler.go b/internal/pluginhost/scheduler.go
+index 065a7dd0bcabe0eb6aa9a1340e8d0f80965b1e3a..cfe52634aa29a5e4d1360c90c067b4d0c9cbc192 100644
+--- a/internal/pluginhost/scheduler.go
++++ b/internal/pluginhost/scheduler.go
+@@ -231,40 +231,45 @@ func (h *Host) schedulerRecord() *capabilityRecord {
+ 
+ func (h *Host) pickFromSchedulerRecord(ctx context.Context, record capabilityRecord, req pluginapi.SchedulerPickRequest, remainingCandidates []pluginapi.SchedulerAuthCandidate) (pluginapi.SchedulerPickResponse, pluginapi.SchedulerPickRequest, bool, error) {
+ 	currentRecord := record
+-	if reloading, _, _ := h.schedulerReloadSnapshot(currentRecord.id); reloading {
++	var resp pluginapi.SchedulerPickResponse
++	var subReq pluginapi.SchedulerPickRequest
++	var called bool
++	var errPick error
++	for attempt := 0; attempt < 16; attempt++ {
++		if reloading, _, _ := h.schedulerReloadSnapshot(currentRecord.id); reloading {
++			if !h.waitForSchedulerReload(ctx, currentRecord.id) {
++				if ctx != nil && ctx.Err() != nil {
++					return pluginapi.SchedulerPickResponse{}, pluginapi.SchedulerPickRequest{}, true, ctx.Err()
++				}
++				return pluginapi.SchedulerPickResponse{}, pluginapi.SchedulerPickRequest{}, false, nil
++			}
++			refreshed, okRefreshed := h.schedulerRecordByID(currentRecord.id)
++			if !okRefreshed {
++				return pluginapi.SchedulerPickResponse{}, pluginapi.SchedulerPickRequest{}, false, nil
++			}
++			currentRecord = refreshed
++		}
++
++		_, genBefore, _ := h.schedulerReloadSnapshot(currentRecord.id)
++		subReq = buildSchedulerSubRequest(currentRecord, req, remainingCandidates)
++		resp, called, errPick = h.callScheduler(ctx, currentRecord, subReq)
++		if !h.shouldRetrySchedulerAfterReload(ctx, currentRecord, genBefore, resp, called, errPick, subReq) {
++			return resp, subReq, called, errPick
++		}
++
+ 		if !h.waitForSchedulerReload(ctx, currentRecord.id) {
+ 			if ctx != nil && ctx.Err() != nil {
+-				return pluginapi.SchedulerPickResponse{}, pluginapi.SchedulerPickRequest{}, true, ctx.Err()
++				return pluginapi.SchedulerPickResponse{}, subReq, true, ctx.Err()
+ 			}
+-			return pluginapi.SchedulerPickResponse{}, pluginapi.SchedulerPickRequest{}, false, nil
++			return resp, subReq, called, errPick
+ 		}
+ 		refreshed, okRefreshed := h.schedulerRecordByID(currentRecord.id)
+ 		if !okRefreshed {
+-			return pluginapi.SchedulerPickResponse{}, pluginapi.SchedulerPickRequest{}, false, nil
++			return pluginapi.SchedulerPickResponse{}, subReq, false, nil
+ 		}
+ 		currentRecord = refreshed
+ 	}
+-
+-	_, genBefore, _ := h.schedulerReloadSnapshot(currentRecord.id)
+-	subReq := buildSchedulerSubRequest(currentRecord, req, remainingCandidates)
+-	resp, called, errPick := h.callScheduler(ctx, currentRecord, subReq)
+-	if !h.shouldRetrySchedulerAfterReload(ctx, currentRecord, genBefore, resp, called, errPick, subReq) {
+-		return resp, subReq, called, errPick
+-	}
+-
+-	if !h.waitForSchedulerReload(ctx, currentRecord.id) {
+-		if ctx != nil && ctx.Err() != nil {
+-			return pluginapi.SchedulerPickResponse{}, subReq, true, ctx.Err()
+-		}
+-		return resp, subReq, called, errPick
+-	}
+-	refreshed, okRefreshed := h.schedulerRecordByID(currentRecord.id)
+-	if !okRefreshed {
+-		return pluginapi.SchedulerPickResponse{}, subReq, false, nil
+-	}
+-	retrySubReq := buildSchedulerSubRequest(refreshed, req, remainingCandidates)
+-	retryResp, retryCalled, errRetry := h.callScheduler(ctx, refreshed, retrySubReq)
+-	return retryResp, retrySubReq, retryCalled, errRetry
++	return resp, subReq, called, errPick
+ }
+ 
+ func buildSchedulerSubRequest(record capabilityRecord, req pluginapi.SchedulerPickRequest, remainingCandidates []pluginapi.SchedulerAuthCandidate) pluginapi.SchedulerPickRequest {

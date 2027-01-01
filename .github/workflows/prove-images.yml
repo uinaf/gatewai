@@ -249,6 +249,40 @@ jobs:
             echo "docs /api/pools check: FAILED"
           fi
 
+      - name: Send one made-up provider request and check usage queue delivery
+        run: |
+          set -euo pipefail
+          console="$RUNNER_TEMP/gatewai/gatewai-console"
+          client_key=$(cat "$RUNNER_TEMP/client_key")
+          echo "== one chat request to fireworks-nexus/auto with a made-up provider key (no retries)"
+          set +e
+          chat_status=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/chat.json" -w '%{http_code}' \
+            -X POST http://127.0.0.1:8317/v1/chat/completions \
+            -H "Authorization: Bearer $client_key" \
+            -H 'Content-Type: application/json' \
+            --data '{"model":"fireworks-nexus/auto","messages":[{"role":"user","content":"image proof"}],"max_tokens":1}')
+          rc=$?
+          set -e
+          echo "chat curl exit=$rc status=$chat_status body=$(head -c 1000 "$RUNNER_TEMP/chat.json" 2>/dev/null || true)"
+          for i in $(seq 1 20); do
+            rows=$(curl -fsS http://127.0.0.1:8318/healthz | jq -r '.collector.rowsWritten')
+            if [ "$rows" != "0" ] && [ "$rows" != "null" ]; then
+              break
+            fi
+            sleep 2
+          done
+          echo "healthz after request:"
+          curl -fsS http://127.0.0.1:8318/healthz | jq -c '{ok,uptimeSeconds,collector:{lastPopAt:.collector.lastPopAt,lastError:.collector.lastError,blocked:.collector.blocked,queue:.collector.queue,rowsWritten:.collector.rowsWritten}}'
+          echo "console requests rows:"
+          sudo python3 - "$console/data/console.sqlite" <<'PY'
+          import sqlite3, sys
+          db = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
+          print('requests count=', db.execute('select count(*) from requests').fetchone()[0])
+          for row in db.execute('select model, provider, failed, error_status from requests'):
+              print('request row=', row)
+          db.close()
+          PY
+
       - name: Restart both containers and check same volume and database
         run: |
           set -euo pipefail
@@ -264,8 +298,8 @@ jobs:
           docker volume inspect "$vol" --format 'volume name={{.Name}} created={{.CreatedAt}} mountpoint={{.Mountpoint}}'
           vmp=$(docker volume inspect "$vol" --format '{{.Mountpoint}}')
           sudo stat -c 'usage.db before: dev=%d inode=%i size=%s mtime=%Y' "$vmp/usage.db" | tee "$RUNNER_TEMP/usage_before"
-          stat -c 'console.sqlite before: dev=%d inode=%i size=%s mtime=%Y' "$console/data/console.sqlite" | tee "$RUNNER_TEMP/db_before"
-          python3 - "$console/data/console.sqlite" <<'PY' | tee "$RUNNER_TEMP/db_counts_before"
+          sudo stat -c 'console.sqlite before: dev=%d inode=%i size=%s mtime=%Y' "$console/data/console.sqlite" | tee "$RUNNER_TEMP/db_before"
+          sudo python3 - "$console/data/console.sqlite" <<'PY' | tee "$RUNNER_TEMP/db_counts_before"
           import sqlite3, sys
           db = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
           print('tables=', sorted(r[0] for r in db.execute("select name from sqlite_master where type='table'")))
@@ -307,8 +341,8 @@ jobs:
           vmp2=$(docker volume inspect "$vol2" --format '{{.Mountpoint}}')
           test "$vmp2" = "$vmp"
           sudo stat -c 'usage.db after: dev=%d inode=%i size=%s mtime=%Y' "$vmp2/usage.db" | tee "$RUNNER_TEMP/usage_after"
-          stat -c 'console.sqlite after: dev=%d inode=%i size=%s mtime=%Y' "$console/data/console.sqlite" | tee "$RUNNER_TEMP/db_after"
-          python3 - "$console/data/console.sqlite" <<'PY' | tee "$RUNNER_TEMP/db_counts_after"
+          sudo stat -c 'console.sqlite after: dev=%d inode=%i size=%s mtime=%Y' "$console/data/console.sqlite" | tee "$RUNNER_TEMP/db_after"
+          sudo python3 - "$console/data/console.sqlite" <<'PY' | tee "$RUNNER_TEMP/db_counts_after"
           import sqlite3, sys
           db = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
           print('tables=', sorted(r[0] for r in db.execute("select name from sqlite_master where type='table'")))

@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CACHE_MODE: warm
+  CACHE_MODE: empty
   GOFLAGS: -vet=off -benchtime=50ms
 
 defaults:
@@ -25,11 +25,11 @@ jobs:
           - { variant: base, repeat: 1 }
           - { variant: base, repeat: 2 }
           - { variant: base, repeat: 3 }
+          - { variant: base, repeat: 4 }
           - { variant: nice, repeat: 1 }
           - { variant: nice, repeat: 2 }
           - { variant: nice, repeat: 3 }
-          - { variant: moved, repeat: 1 }
-          - { variant: moved, repeat: 2 }
+          - { variant: nice, repeat: 4 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -65,6 +65,14 @@ jobs:
           scripts/tree.sh
       - parallel:
           - run: node --test catalog/*.test.mjs
+          - name: Vet Go code
+            working-directory: tree
+            run: |
+              if [[ "${{ matrix.variant }}" == "nice" ]]; then
+                nice -n 19 go vet ./...
+              else
+                go vet ./...
+              fi
           - name: Verify the web UI
             working-directory: console
             run: |
@@ -93,22 +101,3 @@ jobs:
                   -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
               fi
               cp config.example.yaml "$RUNNER_TEMP/api/"
-      - name: Build the API binary (after web tests)
-        if: matrix.variant == 'moved'
-        working-directory: tree
-        env:
-          VERSION: dev
-        run: |
-          mkdir "$RUNNER_TEMP/api"
-          CGO_ENABLED=0 go build -overlay ../release.json -trimpath -buildvcs=false \
-            -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
-            -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
-          cp config.example.yaml "$RUNNER_TEMP/api/"
-      - name: Seed Go cache
-        if: always() && env.CACHE_MODE == 'empty' && matrix.variant == 'base' && matrix.repeat == 1
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            /home/runner/go/pkg/mod
-            /home/runner/.cache/go-build
-          key: go-${{ hashFiles('.go-version') }}-${{ github.run_id }}

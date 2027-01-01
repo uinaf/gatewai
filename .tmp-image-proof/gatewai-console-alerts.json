@@ -1,0 +1,28 @@
+{
+	"rules": [
+		{
+			"id": "codex-weekly-low",
+			"kind": "remaining",
+			"scope": "provider:codex",
+			"window": "weekly",
+			"remainingBelow": 10
+		},
+		{
+			"id": "claude-weekly-low",
+			"kind": "remaining",
+			"scope": "provider:claude",
+			"window": "weekly",
+			"remainingBelow": 10
+		},
+		{
+			"id": "claude-reset-expiring",
+			"kind": "reset-expiry",
+			"scope": "provider:claude",
+			"leadMinutes": 60
+		},
+		{ "id": "failure-rate", "kind": "failures", "minutes": 15, "rateAbove": 20, "minRequests": 20 },
+		{ "id": "refresh-failed", "kind": "unhealthy", "forMinutes": 2 },
+		{ "id": "collector-stalled", "kind": "stalled", "minutes": 15 },
+		{ "id": "usage-storage", "kind": "usage-storage" }
+	]
+}

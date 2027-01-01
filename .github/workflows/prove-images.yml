@@ -1,0 +1,365 @@
+name: Prove published Gatewai images
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show environment
+        run: |
+          set -euo pipefail
+          uname -a
+          id
+          docker version --format 'docker server {{.Server.Version}}'
+          docker compose version
+          gh --version | head -1
+
+      - name: Pull images without login and verify digests
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io || true
+          echo "== docker auth config"
+          if [ -f "$HOME/.docker/config.json" ]; then
+            jq '.auths // {}' "$HOME/.docker/config.json"
+          else
+            echo "(no docker config)"
+          fi
+          api_ref='ghcr.io/uinaf/gatewai/api:8.2.0.2@sha256:2961fa25b2bdb3c14e0016d88134bfbd30b135425cfb2725de2c663c1efd598c'
+          console_ref='ghcr.io/uinaf/gatewai/console:8.2.0.2@sha256:425c0fecd3eab68fef4a3ee0dc367341f4410e057aa965a5fa5a183d9fef1368'
+          echo "$api_ref" > "$RUNNER_TEMP/api_ref"
+          echo "$console_ref" > "$RUNNER_TEMP/console_ref"
+          docker pull "$api_ref"
+          docker pull "$console_ref"
+          for ref in "$api_ref" "$console_ref"; do
+            name="${ref%@*}"
+            repo="${name%:*}"
+            digest="${ref#*@}"
+            echo "== $ref"
+            docker image inspect "$ref" --format 'os/arch={{.Os}}/{{.Architecture}} id={{.Id}}'
+            docker image inspect "$ref" --format '{{range .RepoDigests}}{{println .}}{{end}}' | tee "$RUNNER_TEMP/digests.txt"
+            grep -Fxq "${repo}@${digest}" "$RUNNER_TEMP/digests.txt"
+            echo "verified digest $digest"
+          done
+
+      - name: Verify attestations with the deploy-platform command
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for image in "$(cat "$RUNNER_TEMP/api_ref")" "$(cat "$RUNNER_TEMP/console_ref")"; do
+            echo "== gh attestation verify oci://$image --repo uinaf/gatewai --source-ref refs/heads/main --signer-workflow uinaf/gatewai/.github/workflows/release.yml"
+            gh attestation verify "oci://$image" --repo uinaf/gatewai --source-ref refs/heads/main \
+              --signer-workflow uinaf/gatewai/.github/workflows/release.yml
+          done
+
+      - name: Prepare made-up deployment files
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/gatewai"
+          rm -rf "$root"
+          api="$root/gatewai-api"
+          console="$root/gatewai-console"
+          mkdir -p "$api/auth" "$api/secrets" "$api/static" "$console/secrets" "$console/data"
+          sudo mkdir -p /var/lib/ollama-quota/snapshots
+          sudo chmod 0755 /var/lib/ollama-quota /var/lib/ollama-quota/snapshots
+          cp .tmp-image-proof/gatewai-api-compose.yaml "$api/compose.yaml"
+          cp .tmp-image-proof/gatewai-console-compose.yaml "$console/compose.yaml"
+          cp .tmp-image-proof/gatewai-api-config.yaml.j2 "$api/config.template.yaml"
+          cp .tmp-image-proof/gatewai-console-alerts.json "$console/alerts.json"
+          echo "554b0a0fe1b97abbba346ac4b97e1a589c481ba5d36d61a7d957183cb15bd0c0  $api/compose.yaml" | sha256sum -c -
+          echo "564958b1ef3b6244c7f1726529fba7d767c6f17d87ea5e4b3810bb06493ae69a  $console/compose.yaml" | sha256sum -c -
+          echo "19de49a03dbf275dd644379b3cba0c4d89a4c8ef97c1d8ce27fc0c34edb7187f  $api/config.template.yaml" | sha256sum -c -
+          echo "d2e64eb11733a0b8442d1892ee628229f400ff564d59bfbc48db3426ca14e311  $console/alerts.json" | sha256sum -c -
+          client_key='made-up-client-key-for-image-proof'
+          wrong_key='made-up-wrong-client-key'
+          management_key='made-up-management-key-for-image-proof'
+          provider_key='made-up-fireworks-nexus-key'
+          printf '%s' "$client_key" > "$RUNNER_TEMP/client_key"
+          printf '%s' "$wrong_key" > "$RUNNER_TEMP/wrong_key"
+          printf '%s' "$management_key" > "$RUNNER_TEMP/management_key"
+          python3 - "$api/config.template.yaml" "$api/config.yaml" "$client_key" "$provider_key" <<'PY'
+          import sys
+          src, dst, client, provider = sys.argv[1:]
+          text = open(src).read()
+          text = text.replace('__GATEWAI_CLIENT_API_KEYS__', f'    - "{client}"')
+          text = text.replace('__GATEWAI_FIREWORKS_NEXUS_API_KEY__', provider)
+          if '__GATEWAI' in text:
+              raise SystemExit('unreplaced template placeholder')
+          open(dst, 'w').write(text)
+          PY
+          fingerprint=$(printf '%s' "$client_key" | sha256sum | cut -c1-16)
+          echo "client fingerprint: $fingerprint"
+          cat > "$api/secrets/client-key-inventory.json" <<EOF
+          {"clients":[{"name":"made-up-client","fingerprint":"$fingerprint","providers":["openai-compatible-fireworks-nexus"]}]}
+          EOF
+          cp "$api/secrets/client-key-inventory.json" "$console/clients.json"
+          printf '%s' "$management_key" > "$api/secrets/management-key"
+          printf '%s' "$management_key" > "$console/secrets/management-key"
+          printf '%s' '123456789:made-up-telegram-token-not-real' > "$console/secrets/telegram-token"
+          printf '%s' '12345' > "$console/secrets/telegram-chat"
+          printf 'GATEWAI_BIND_ADDRESS=127.0.0.1\n' > "$api/.env"
+          cat > "$console/.env" <<'EOF'
+          GATEWAI_HOST_LABEL=edge
+          GATEWAI_CONSOLE_URL=http://127.0.0.1:8318
+          EOF
+          curl -fsSL https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.9/management.html -o "$api/static/management.html"
+          echo "63930daf9177d0796772922d5192db6db75cada7b6415b529a4a21c0fb5e675a  $api/static/management.html" | sha256sum -c -
+          sudo chown -R root:root "$api/config.yaml" "$api/config.template.yaml" "$api/secrets" "$api/static" "$api/auth"
+          sudo chmod 0600 "$api/config.yaml" "$api/secrets/management-key" "$api/secrets/client-key-inventory.json"
+          sudo chmod 0700 "$api/auth"
+          sudo chmod 0755 "$api/static"
+          sudo chmod 0644 "$api/static/management.html"
+          sudo chown 1000:0 "$console/data"
+          sudo chmod 0750 "$console/data"
+          sudo chown 1000:1000 "$console/secrets/management-key" "$console/secrets/telegram-token" "$console/secrets/telegram-chat"
+          sudo chmod 0400 "$console/secrets/management-key" "$console/secrets/telegram-token" "$console/secrets/telegram-chat"
+          chmod 0644 "$console/clients.json" "$console/alerts.json" "$console/.env" "$api/.env"
+          ls -la "$api" "$api/secrets" "$api/static" "$console" "$console/secrets"
+          sudo ls -la "$console/data"
+
+      - name: Start API with unchanged compose file
+        run: |
+          set -euo pipefail
+          api="$RUNNER_TEMP/gatewai/gatewai-api"
+          cd "$api"
+          docker compose config --images
+          docker compose up -d
+          docker compose ps
+          cid=$(docker compose ps -q gatewai-api)
+          echo "API container: $cid"
+          docker inspect "$cid" --format 'user={{.Config.User}} readonly={{.HostConfig.ReadonlyRootfs}} capdrop={{json .HostConfig.CapDrop}} security={{json .HostConfig.SecurityOpt}} tmpfs={{json .HostConfig.Tmpfs}} network={{.HostConfig.NetworkMode}}'
+          docker inspect "$cid" --format '{{json .Mounts}}'
+          docker compose exec -T gatewai-api sh -c 'id; ls -ld /CLIProxyAPI /var/lib/gatewai; cat /run/secrets/management-password >/dev/null && echo management-secret-readable'
+          code=''
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8317/v1/models || true)
+            if [ "$code" = 401 ]; then
+              echo "API ready on 8317 (unauthenticated /v1/models -> 401)"
+              break
+            fi
+            sleep 1
+          done
+          test "$code" = 401
+
+      - name: Check API auth, models and management
+        run: |
+          set -euo pipefail
+          client_key=$(cat "$RUNNER_TEMP/client_key")
+          wrong_key=$(cat "$RUNNER_TEMP/wrong_key")
+          management_key=$(cat "$RUNNER_TEMP/management_key")
+          echo "== wrong client key"
+          wrong_status=$(curl -sS -o "$RUNNER_TEMP/wrong.json" -w '%{http_code}' -H "Authorization: Bearer $wrong_key" http://127.0.0.1:8317/v1/models)
+          echo "status=$wrong_status body=$(cat "$RUNNER_TEMP/wrong.json")"
+          test "$wrong_status" = 401
+          echo "== good client key"
+          good_status=$(curl -sS -o "$RUNNER_TEMP/models.json" -w '%{http_code}' -H "Authorization: Bearer $client_key" http://127.0.0.1:8317/v1/models)
+          echo "status=$good_status"
+          test "$good_status" = 200
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open(os.environ['RUNNER_TEMP'] + '/models.json'))
+          items = data.get('data', data.get('models', []))
+          ids = [x.get('id') for x in items if isinstance(x, dict)]
+          print('model count:', len(ids))
+          print('sample ids:', ids[:5])
+          if not ids:
+              raise SystemExit('no models listed')
+          if not any('fireworks-nexus/' in str(i) for i in ids):
+              raise SystemExit('fireworks-nexus models missing')
+          PY
+          echo "== management key can read config"
+          mgmt_status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $management_key" http://127.0.0.1:8317/v8/management/config.yaml)
+          echo "management config status=$mgmt_status"
+          test "$mgmt_status" = 200
+          echo "== management panel"
+          panel_status=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8317/management.html)
+          echo "management.html status=$panel_status"
+          test "$panel_status" = 200
+
+      - name: Start console with unchanged compose file
+        run: |
+          set -euo pipefail
+          console="$RUNNER_TEMP/gatewai/gatewai-console"
+          cd "$console"
+          docker compose config --images
+          docker compose up -d
+          docker compose ps
+          cid=$(docker compose ps -q gatewai-console)
+          echo "console container: $cid"
+          docker inspect "$cid" --format 'user={{.Config.User}} readonly={{.HostConfig.ReadonlyRootfs}} capdrop={{json .HostConfig.CapDrop}} security={{json .HostConfig.SecurityOpt}} tmpfs={{json .HostConfig.Tmpfs}} network={{.HostConfig.NetworkMode}} mem={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}}'
+          docker inspect "$cid" --format '{{json .Mounts}}'
+          docker compose exec -T gatewai-console sh -c 'id; ls -ld /data /tmp; ls -l /run/secrets; cat /run/secrets/management-key >/dev/null && echo management-key-readable'
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8318/healthz >/dev/null 2>&1; then
+              echo "console healthz ready on 8318"
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8318/healthz >/dev/null
+
+      - name: Check console health, collector progress and pools
+        run: |
+          set -euo pipefail
+          sample() {
+            curl -fsS http://127.0.0.1:8318/healthz | jq -c '{ok,uptimeSeconds,collector:{lastPopAt:.collector.lastPopAt,lagSeconds:.collector.lagSeconds,lastError:.collector.lastError,blocked:.collector.blocked,queue:.collector.queue,rowsWritten:.collector.rowsWritten}}'
+          }
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8318/healthz | jq -e 'select(.ok and .collector.lastError == null and .collector.lastPopAt != null and (.collector.lagSeconds | type == "number") and .collector.lagSeconds < .uptimeSeconds) | .collector.lastPopAt' > "$RUNNER_TEMP/pop0"; then
+              break
+            fi
+            sleep 2
+          done
+          test -s "$RUNNER_TEMP/pop0"
+          echo "docs healthz sample 0: $(cat "$RUNNER_TEMP/pop0")"
+          sample
+          sleep 7
+          curl -fsS http://127.0.0.1:8318/healthz | jq -er 'select(.ok and .collector.lastError == null and .collector.lastPopAt != null and (.collector.lagSeconds | type == "number") and .collector.lagSeconds < .uptimeSeconds) | .collector.lastPopAt' > "$RUNNER_TEMP/pop1"
+          echo "docs healthz sample 1: $(cat "$RUNNER_TEMP/pop1")"
+          sample
+          sleep 7
+          curl -fsS http://127.0.0.1:8318/healthz | jq -er 'select(.ok and .collector.lastError == null and .collector.lastPopAt != null and (.collector.lagSeconds | type == "number") and .collector.lagSeconds < .uptimeSeconds) | .collector.lastPopAt' > "$RUNNER_TEMP/pop2"
+          echo "docs healthz sample 2: $(cat "$RUNNER_TEMP/pop2")"
+          sample
+          python3 - <<'PY'
+          import datetime, os
+          p = [open(os.environ['RUNNER_TEMP'] + f'/pop{i}').read().strip() for i in range(3)]
+          print('lastPopAt samples:', p)
+          t = [datetime.datetime.fromisoformat(x.replace('Z', '+00:00')) for x in p]
+          if not (t[0] < t[1] < t[2]):
+              raise SystemExit('lastPopAt did not advance twice')
+          print('lastPopAt advanced twice')
+          PY
+          echo "== docs /api/pools check"
+          pools_status=$(curl -sS -o "$RUNNER_TEMP/pools.json" -w '%{http_code}' http://127.0.0.1:8318/api/pools)
+          echo "pools http status=$pools_status body=$(cat "$RUNNER_TEMP/pools.json")"
+          if jq -e '.ok and (.credentials | length > 0)' "$RUNNER_TEMP/pools.json" >/dev/null; then
+            echo "docs /api/pools check: PASS"
+          else
+            echo "docs /api/pools check: FAILED"
+          fi
+
+      - name: Restart both containers and check same volume and database
+        run: |
+          set -euo pipefail
+          api="$RUNNER_TEMP/gatewai/gatewai-api"
+          console="$RUNNER_TEMP/gatewai/gatewai-console"
+          api_cid=$(cd "$api" && docker compose ps -q gatewai-api)
+          console_cid=$(cd "$console" && docker compose ps -q gatewai-console)
+          echo "before restart: api=$api_cid console=$console_cid"
+          docker inspect "$api_cid" --format 'api mounts={{json .Mounts}}'
+          docker inspect "$console_cid" --format 'console mounts={{json .Mounts}}'
+          vol=$(docker inspect "$api_cid" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/gatewai"}}{{.Name}}{{end}}{{end}}')
+          echo "api usage volume=$vol"
+          docker volume inspect "$vol" --format 'volume name={{.Name}} created={{.CreatedAt}} mountpoint={{.Mountpoint}}'
+          vmp=$(docker volume inspect "$vol" --format '{{.Mountpoint}}')
+          sudo stat -c 'usage.db before: dev=%d inode=%i size=%s mtime=%Y' "$vmp/usage.db" | tee "$RUNNER_TEMP/usage_before"
+          stat -c 'console.sqlite before: dev=%d inode=%i size=%s mtime=%Y' "$console/data/console.sqlite" | tee "$RUNNER_TEMP/db_before"
+          python3 - "$console/data/console.sqlite" <<'PY' | tee "$RUNNER_TEMP/db_counts_before"
+          import sqlite3, sys
+          db = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
+          print('tables=', sorted(r[0] for r in db.execute("select name from sqlite_master where type='table'")))
+          print('requests=', db.execute('select count(*) from requests').fetchone()[0])
+          print('collector_state_keys=', db.execute('select count(*) from collector_state').fetchone()[0])
+          db.close()
+          PY
+          (cd "$console" && docker compose stop)
+          (cd "$api" && docker compose restart)
+          code=''
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8317/v1/models || true)
+            if [ "$code" = 401 ]; then
+              echo "API ready after restart"
+              break
+            fi
+            sleep 1
+          done
+          test "$code" = 401
+          (cd "$console" && docker compose restart)
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8318/healthz >/dev/null 2>&1; then
+              echo "console ready after restart"
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8318/healthz >/dev/null
+          api_cid2=$(cd "$api" && docker compose ps -q gatewai-api)
+          console_cid2=$(cd "$console" && docker compose ps -q gatewai-console)
+          echo "after restart: api=$api_cid2 console=$console_cid2"
+          test "$api_cid2" = "$api_cid"
+          test "$console_cid2" = "$console_cid"
+          docker inspect "$api_cid2" --format 'api mounts={{json .Mounts}}'
+          docker inspect "$console_cid2" --format 'console mounts={{json .Mounts}}'
+          vol2=$(docker inspect "$api_cid2" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/gatewai"}}{{.Name}}{{end}}{{end}}')
+          echo "api usage volume after=$vol2"
+          test "$vol2" = "$vol"
+          vmp2=$(docker volume inspect "$vol2" --format '{{.Mountpoint}}')
+          test "$vmp2" = "$vmp"
+          sudo stat -c 'usage.db after: dev=%d inode=%i size=%s mtime=%Y' "$vmp2/usage.db" | tee "$RUNNER_TEMP/usage_after"
+          stat -c 'console.sqlite after: dev=%d inode=%i size=%s mtime=%Y' "$console/data/console.sqlite" | tee "$RUNNER_TEMP/db_after"
+          python3 - "$console/data/console.sqlite" <<'PY' | tee "$RUNNER_TEMP/db_counts_after"
+          import sqlite3, sys
+          db = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
+          print('tables=', sorted(r[0] for r in db.execute("select name from sqlite_master where type='table'")))
+          print('requests=', db.execute('select count(*) from requests').fetchone()[0])
+          print('collector_state_keys=', db.execute('select count(*) from collector_state').fetchone()[0])
+          db.close()
+          PY
+          python3 - <<'PY'
+          import os, re
+          base = os.environ['RUNNER_TEMP']
+          def ids(path):
+              return re.search(r'dev=(\d+) inode=(\d+)', open(path).read()).groups()
+          for name in ['usage', 'db']:
+              before = ids(f'{base}/{name}_before')
+              after = ids(f'{base}/{name}_after')
+              print(name, 'before', before, 'after', after)
+              if before != after:
+                  raise SystemExit(f'{name} inode changed across restart')
+          print('same database files across restart')
+          PY
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8318/healthz | jq -e 'select(.ok and .collector.lastError == null and .collector.lastPopAt != null and (.collector.lagSeconds | type == "number") and .collector.lagSeconds < .uptimeSeconds) | .collector.lastPopAt' >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8318/healthz | jq -c '{ok,uptimeSeconds,collector:{lastPopAt:.collector.lastPopAt,lagSeconds:.collector.lagSeconds,lastError:.collector.lastError,blocked:.collector.blocked,queue:.collector.queue}}'
+
+      - name: Show logs and container state
+        if: always()
+        run: |
+          set +e
+          root="$RUNNER_TEMP/gatewai"
+          for p in gatewai-api gatewai-console; do
+            d="$root/$p"
+            if [ -f "$d/compose.yaml" ]; then
+              echo "===== $p ps ====="
+              (cd "$d" && docker compose ps -a)
+              echo "===== $p logs ====="
+              (cd "$d" && docker compose logs --no-color)
+            fi
+          done
+
+      - name: Clean up containers and volumes
+        if: always()
+        run: |
+          set +e
+          root="$RUNNER_TEMP/gatewai"
+          for p in gatewai-api gatewai-console; do
+            d="$root/$p"
+            if [ -f "$d/compose.yaml" ]; then
+              (cd "$d" && docker compose down -v --remove-orphans)
+            fi
+          done

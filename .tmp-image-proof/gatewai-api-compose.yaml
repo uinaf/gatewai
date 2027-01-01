@@ -1,0 +1,44 @@
+name: gatewai-api
+
+services:
+  gatewai-api:
+    image: ghcr.io/uinaf/gatewai/api:8.2.0.2@sha256:2961fa25b2bdb3c14e0016d88134bfbd30b135425cfb2725de2c663c1efd598c
+    command:
+      - /bin/sh
+      - -c
+      - export MANAGEMENT_PASSWORD="$$(cat /run/secrets/management-password)" && exec ./CLIProxyAPI
+    restart: unless-stopped
+    read_only: true
+    environment:
+      MANAGEMENT_STATIC_PATH: /CLIProxyAPI/static
+      GATEWAI_CLIENT_PROVIDERS: /CLIProxyAPI/client-key-inventory.json
+      GATEWAI_USAGE_DB: /var/lib/gatewai/usage.db
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    ports:
+      - "${GATEWAI_BIND_ADDRESS:?GATEWAI_BIND_ADDRESS is required}:8317:8317"
+      - 127.0.0.1:1455:1455
+      - 127.0.0.1:54545:54545
+    volumes:
+      - ./config.yaml:/CLIProxyAPI/config.yaml:ro
+      - ./auth:/root/.cli-proxy-api
+      - ./static:/CLIProxyAPI/static:ro
+      - ./secrets/client-key-inventory.json:/CLIProxyAPI/client-key-inventory.json:ro
+      - usage:/var/lib/gatewai
+    secrets:
+      - management-password
+    tmpfs:
+      - /tmp
+
+volumes:
+  usage:
+
+secrets:
+  management-password:
+    file: ./secrets/management-key

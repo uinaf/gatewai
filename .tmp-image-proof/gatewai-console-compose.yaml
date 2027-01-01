@@ -1,0 +1,51 @@
+name: gatewai-console
+
+services:
+  gatewai-console:
+    image: ghcr.io/uinaf/gatewai/console:8.2.0.2@sha256:425c0fecd3eab68fef4a3ee0dc367341f4410e057aa965a5fa5a183d9fef1368
+    restart: unless-stopped
+    read_only: true
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      HOST: 127.0.0.1
+      PORT: "8318"
+      GATEWAI_MANAGEMENT_URL: http://127.0.0.1:8317/v8/management
+      GATEWAI_MANAGEMENT_KEY_FILE: /run/secrets/management-key
+      GATEWAI_CLIENTS_FILE: /config/clients.json
+      GATEWAI_ALERTS_FILE: /config/alerts.json
+      GATEWAI_EXTERNAL_QUOTAS_DIR: /external-quotas
+      GATEWAI_PRIORITY_BY_RESET: claude,codex
+      GATEWAI_PRIORITY_PINNED: claude:altay@uinaf.dev,claude:altay@hey.com
+      GATEWAI_TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram-token
+      GATEWAI_TELEGRAM_CHAT_ID_FILE: /run/secrets/telegram-chat
+    volumes:
+      - ./data:/data
+      - ./clients.json:/config/clients.json:ro
+      - ./alerts.json:/config/alerts.json:ro
+      - /var/lib/ollama-quota/snapshots:/external-quotas:ro
+    secrets:
+      - management-key
+      - telegram-token
+      - telegram-chat
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+
+secrets:
+  management-key:
+    file: ./secrets/management-key
+  telegram-token:
+    file: ./secrets/telegram-token
+  telegram-chat:
+    file: ./secrets/telegram-chat

@@ -104,6 +104,9 @@ jobs:
               packages=$(scripts/tree.sh packages)
               cd tree
               xargs go test <<< "$packages"
+          - if: ${{ !inputs.version }}
+            working-directory: tree
+            run: go vet ./...
           - name: Check the released model catalog
             working-directory: tree
             run: go test -overlay ../release.json ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'

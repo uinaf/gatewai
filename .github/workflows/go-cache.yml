@@ -1,0 +1,47 @@
+name: Go cache
+
+# Verify restores the newest Go cache from main. Without a fresh one, pull requests rebuild everything.
+on:
+  push:
+    branches: [main]
+    paths: ["**.go", .go-version, go.mod, go.sum, .github/workflows/go-cache.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Go reuses a saved test result only for the same flags as in Verify.
+  GOFLAGS: -vet=off
+
+# Naming bash turns on pipefail, so a failed `go list` fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fill:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: setup-go-Linux-arm64-${{ github.run_id }}
+          restore-keys: setup-go-Linux-arm64-
+      - run: go vet ./...
+      - run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
+      - run: go test ./internal/runtime/executor -run Codex
+      - run: go test ./internal/runtime/executor -skip Codex

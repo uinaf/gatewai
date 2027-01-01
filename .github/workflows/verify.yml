@@ -3,33 +3,63 @@ name: Verify
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  # Release calls this, then publishes the images built here.
+  workflow_call:
+    inputs:
+      version:
+        description: Version of the images to keep for publishing
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The console job runs the full go vet.
+  GOFLAGS: -vet=off
+
+# Naming bash turns on pipefail, so a failed `go list` fails its step.
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  # A change to a core package rebuilds almost every test. One machine needs five minutes for that.
   go:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The executor package takes as long as all the others together.
+        packages: [executor, others]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - run: bash .github/scripts/test-sync-upstream.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test ./...
-      - run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/gateway" ./cmd/server
+          go-version-file: .go-version
+          cache: false
+      - &go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: setup-go-Linux-arm64-${{ github.run_id }}
+          restore-keys: setup-go-Linux-arm64-
+      - parallel:
+          - if: matrix.packages == 'executor'
+            run: go test ./internal/runtime/executor -run Codex
+          - if: matrix.packages == 'executor'
+            run: go test ./internal/runtime/executor -skip Codex
+          - if: matrix.packages == 'others'
+            run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
 
   console:
     runs-on: ubuntu-24.04-arm
@@ -37,7 +67,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
       - name: Read Node version from Dockerfile
         id: node
@@ -49,6 +78,10 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
           package-manager-cache: false
+      - run: bash .github/scripts/test-sync-upstream.sh
+      - run: bash .github/scripts/test-plan-release.sh
+      - run: node --test catalog/*.test.mjs
+      # The web tests time out when other work shares the machine, even unpacking the Go cache.
       - name: Verify the web UI
         working-directory: console
         run: |
@@ -57,28 +90,53 @@ jobs:
           pnpm run verify
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-          # Do not race the Go job for the same cache key.
+          go-version-file: .go-version
           cache: false
-      - run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/gateway" ./cmd/server
-      - name: Verify usage delivery after a lost acknowledgement
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      - *go-cache
+      # The Go jobs test upstream's catalog. The image gets ours.
+      - name: Embed the released model catalog
         run: |
-          # Run when a multi-commit push puts the base outside the shallow checkout.
-          if [[ -n "$BASE" ]] && git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null &&
-             git diff --quiet "$BASE" HEAD -- . ':(exclude)*.md' ':(exclude)docs/'; then
-            echo "Skipping usage delivery for documentation-only changes."
-            exit 0
-          fi
-          cd console
-          node scripts/management.integration.ts "$RUNNER_TEMP/gateway"
-      - name: Smoke test the console image
-        working-directory: console
+          cp catalog/models/*.json internal/registry/models/
+          go test ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'
+      - parallel:
+          - run: go vet ./...
+          - name: Verify usage delivery and build the API image
+            working-directory: console
+            env:
+              VERSION: ${{ inputs.version || 'dev' }}
+            run: |
+              mkdir "$RUNNER_TEMP/api"
+              CGO_ENABLED=0 go build -C .. -trimpath -buildvcs=false \
+                -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
+                -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
+              # The gateway must survive a lost acknowledgement.
+              node scripts/management.integration.ts "$RUNNER_TEMP/api/CLIProxyAPI"
+              cp ../config.example.yaml "$RUNNER_TEMP/api/"
+              docker build --tag gatewai-api:ci --file ../Dockerfile.release "$RUNNER_TEMP/api"
+              # -v prints the version, then fails as an unknown flag.
+              out=$(docker run --rm gatewai-api:ci ./CLIProxyAPI -v 2>&1 || true)
+              grep -F "Version: $VERSION, Commit: $GITHUB_SHA" <<< "$out"
+          - name: Smoke test the console image
+            working-directory: console
+            run: |
+              docker build --tag gatewai-console:ci .
+              node scripts/smoke.ts gatewai-console:ci
+      - name: Save the tested images
+        if: inputs.version
         run: |
-          docker build --tag gatewai-console:ci .
-          pnpm run smoke gatewai-console:ci
+          docker save --output "$RUNNER_TEMP/api.tar" gatewai-api:ci
+          docker save --output "$RUNNER_TEMP/console.tar" gatewai-console:ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.version
+        with:
+          name: images
+          path: |
+            ${{ runner.temp }}/api.tar
+            ${{ runner.temp }}/console.tar
+          retention-days: 1
+          if-no-files-found: error
 
+  # The branch rule and the upstream sync both require a job with this name.
   verify:
     needs: [go, console]
     if: always()

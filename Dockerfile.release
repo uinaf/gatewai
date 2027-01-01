@@ -1,0 +1,14 @@
+# The released API image. Verify compiles and tests CLIProxyAPI, then builds this
+# from a folder that holds only the binary and config.example.yaml.
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+
+LABEL org.opencontainers.image.source=https://github.com/uinaf/gatewai
+
+# Version pins would break on every Debian point update.
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /CLIProxyAPI
+COPY CLIProxyAPI config.example.yaml ./
+EXPOSE 8317
+CMD ["./CLIProxyAPI"]

@@ -1,0 +1,64 @@
+{
+  "codex-pro": [
+    {
+      "_after": "gpt-6-luna",
+      "id": "gpt-daybreak-blue-latest",
+      "object": "model",
+      "created": 1783616400,
+      "owned_by": "openai",
+      "type": "openai",
+      "display_name": "Daybreak Blue",
+      "version": "gpt-daybreak-blue-latest",
+      "description": "Latest frontier agentic coding model for broad defensive cybersecurity work.",
+      "context_length": 272000,
+      "max_completion_tokens": 128000,
+      "supported_parameters": [
+        "tools"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "native_capabilities": {
+        "web_search": true
+      }
+    }
+  ],
+  "claude": [
+    {
+      "_after": "claude-haiku-4-5-20251001",
+      "id": "claude-haiku-4-5",
+      "object": "model",
+      "created": 1759276800,
+      "owned_by": "anthropic",
+      "type": "claude",
+      "display_name": "Claude 4.5 Haiku",
+      "context_length": 200000,
+      "max_completion_tokens": 64000,
+      "thinking": {
+        "min": 1024,
+        "max": 128000,
+        "zero_allowed": true
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ]
+    }
+  ]
+}

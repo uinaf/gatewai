@@ -100,21 +100,21 @@ test('removed models leave every plan and the client list, except the client tem
   assert.deepEqual(removeModels(devin, { devin: ['swe-1-6'] }).merged, { devin: [{ id: 'swe-2' }] });
 });
 
-test('the committed catalog has no removed model', async () => {
+test('the built catalog has no removed model', async () => {
   const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'));
   const removed = await read('removed.json');
   for (const file of ['models', 'codex_client_models', 'devin_models']) {
-    assert.deepEqual(removeModels(await read(`models/${file}.json`), removed).dropped, [], 'run catalog/refresh.sh');
+    assert.deepEqual(removeModels(await read(`models/${file}.json`), removed).dropped, [], 'run scripts/tree.sh');
   }
 });
 
-test('the committed catalog includes every overlay model', async () => {
+test('the built catalog includes every overlay model', async () => {
   const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'));
   const built = 'models/';
   const [models, overlay] = [await read(`${built}models.json`), await read('overlay/models.json')];
   for (const [section, entries] of Object.entries(overlay)) {
-    for (const { id } of entries) assert.ok(models[section].some((m) => m.id === id), `run catalog/refresh.sh: ${section}/${id}`);
+    for (const { id } of entries) assert.ok(models[section].some((m) => m.id === id), `run scripts/tree.sh: ${section}/${id}`);
   }
   const [client, clientOverlay] = [await read(`${built}codex_client_models.json`), await read('overlay/codex_client_models.json')];
-  for (const { slug } of clientOverlay.models) assert.ok(client.models.some((m) => m.slug === slug), `run catalog/refresh.sh: ${slug}`);
+  for (const { slug } of clientOverlay.models) assert.ok(client.models.some((m) => m.slug === slug), `run scripts/tree.sh: ${slug}`);
 });

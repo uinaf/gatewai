@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Merge the uinaf overlay into the upstream router-for-me/models catalogs.
 //
-//   node scripts/apply-overlay.mjs --upstream <dir> --overlay <dir> --out <dir>
+//   node catalog/apply-overlay.mjs --upstream <dir> --overlay <dir> --out <dir>
 //
 // Upstream wins: an overlay entry whose id (or slug) already exists upstream is
 // skipped and reported, so the overlay can be pruned once upstream catches up.

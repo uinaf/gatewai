@@ -29,7 +29,7 @@ expect() {
   diff -u <(printf 'images=%s\nversion=%s.57\n' "$1" "${2:-8.2.0}") "$GITHUB_OUTPUT"
 }
 
-# A version bump, exactly as Renovate writes it.
+# A version bump, exactly as Renovate writes it: the tag and the submodule's commit.
 pin() {
   git config -f .gitmodules submodule.cliproxyapi.branch "$1"
   git update-index --add --cacheinfo "160000,$2,cliproxyapi"
@@ -47,8 +47,9 @@ case_() {
   expect "$1"
 }
 case_ '[]' README.md docs/a.md overlay/internal/a_test.go patches/0009-steady-tests.patch .github/workflows/a.yml \
-  catalog/overlay/models.json catalog/refresh.sh renovate.json console/README.md console/src/a.test.ts console/tla/a.tla
-case_ '["api"]' catalog/models/models.json
+  catalog/README.md catalog/apply-overlay.test.mjs renovate.json console/README.md console/src/a.test.ts console/tla/a.tla
+case_ '["api"]' catalog/overlay/models.json
+case_ '["api"]' catalog/removed.json
 case_ '["api"]' Dockerfile.release
 case_ '["api"]' patches/0001-topic.patch
 case_ '["api"]' overlay/internal/a.go
@@ -62,6 +63,10 @@ case_ '["api","console"]' .go-version console/package.json
 BASE=$(git rev-parse HEAD)
 GITHUB_EVENT_NAME=workflow_dispatch expect '["api","console"]'
 pin v8.3.1 2222222222222222222222222222222222222222
+expect '["api"]' 8.3.1
+BASE=$(git rev-parse HEAD)
+git update-index --add --cacheinfo 160000,3333333333333333333333333333333333333333,catalog/upstream
+git commit -qm models
 expect '["api"]' 8.3.1
 
 git rm -q --cached cliproxyapi

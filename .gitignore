@@ -3,6 +3,7 @@
 /go.work
 /go.work.sum
 /release.json
+/catalog/models/
 
 /cli-proxy-api
 /config.yaml

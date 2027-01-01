@@ -6,7 +6,7 @@ gatewai is CLIProxyAPI, pinned as a submodule, plus our patches, our own files a
 - `patches/`: changes to upstream files, one topic per patch. The message says why.
 - `overlay/`: our own Go files, at their place in the upstream tree. Name new ones `uinaf_*.go`.
 - `deps/go.mod`: dependencies we need newer than upstream has them. Go uses the higher version.
-- `catalog/`: the models we serve. See its [README](catalog/README.md).
+- `catalog/`: the models we serve: upstream's, pinned as a submodule, plus ours. See its [README](catalog/README.md).
 - `console/`: the web UI. See its [AGENTS.md](console/AGENTS.md).
 
 ## Build and test

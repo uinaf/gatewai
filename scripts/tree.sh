@@ -39,7 +39,7 @@ case ${1:-} in
     ;;
 esac
 
-[[ -e cliproxyapi/go.mod ]] || fail "cliproxyapi/ is empty. Run: git submodule update --init"
+[[ -e cliproxyapi/go.mod && -e catalog/upstream/models.json ]] || fail "A submodule is empty. Run: git submodule update --init"
 if [[ -e tree ]]; then
   [[ -z $(tree status --porcelain) && $(tree rev-parse HEAD) == "$(tree rev-parse $done)" ]] ||
     fail "tree/ has work that is not in patches/. Run 'scripts/tree.sh save', or delete tree/."
@@ -74,6 +74,12 @@ rm -f go.work.sum
   echo ')'
 } > go.work
 # Upstream's tests expect upstream's models. A release build embeds ours with -overlay.
+rm -rf catalog/models
+if ! output=$(node catalog/apply-overlay.mjs --upstream catalog/upstream --overlay catalog/overlay --out catalog/models 2>&1); then
+  reason=$(sed -nE 's/^(Syntax)?Error: //p' <<< "$output" | head -1)
+  fail "catalog/overlay does not fit the models in catalog/upstream: ${reason:-$output}"
+fi
+grep '^already upstream' <<< "$output" || true
 separator='{"Replace":{'
 for file in catalog/models/*.json; do
   printf '%s"%s":"%s"' "$separator" "$PWD/tree/internal/registry/models/${file##*/}" "$PWD/$file"

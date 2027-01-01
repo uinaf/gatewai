@@ -16,7 +16,7 @@ changed() {
 }
 images=()
 if changed . ':(exclude)console' ':(exclude).github' ':(exclude)docs' ':(exclude)assets' \
-  ':(exclude,glob)catalog/*' ':(exclude)catalog/overlay' ':(exclude)patches/*-steady-tests.patch' \
+  ':(exclude)patches/*-steady-tests.patch' \
   ':(exclude).gitignore' ':(exclude)lefthook.yml' ':(exclude)renovate.json'; then
   images+=('"api"')
 fi

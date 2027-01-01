@@ -1,8 +1,10 @@
 name: Sync CLIProxyAPI
 
+# Once a day, this puts upstream's newest release and models on main, if Verify passes on
+# that exact commit. Then it starts Release. A conflict or a failed test fails the run.
 on:
   schedule:
-    - cron: "2-59/5 * * * *"
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -10,27 +12,20 @@ concurrency: sync-upstream
 
 jobs:
   sync:
-    if: github.repository == 'uinaf/gatewai' && github.ref == 'refs/heads/main'
+    # Off until Release publishes images.
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_IMAGES == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     permissions:
-      contents: write
-      pull-requests: read
       actions: write
       checks: read
+      contents: write
       statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: .github/scripts
-      - id: plan
-        name: Apply the release to an isolated index
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/sync-upstream.sh plan
-      - name: Verify and promote the signed import
-        if: steps.plan.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/sync-upstream.sh publish
+        run: bash .github/scripts/sync-upstream.sh

@@ -2,6 +2,8 @@ name: Go cache
 
 # Verify restores the newest Go cache from main. Without a fresh one, pull requests rebuild everything.
 on:
+  # The daily upstream sync starts this after its push.
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ["**.go", .go-version, go.mod, go.sum, .github/workflows/go-cache.yml]

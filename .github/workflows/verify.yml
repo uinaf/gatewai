@@ -1,6 +1,7 @@
 name: Verify
 
 on:
+  # The daily upstream sync starts this for its commit.
   workflow_dispatch:
   pull_request:
   # Release calls this, then publishes the images built here.
@@ -19,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The console job runs the full go vet.
+  # A separate job runs the full go vet.
   GOFLAGS: -vet=off
 
 # Naming bash turns on pipefail, so a failed `go list` fails its step.
@@ -30,11 +31,23 @@ defaults:
 jobs:
   # A change to a core package rebuilds almost every test. One machine needs five minutes for that.
   go:
+    name: go (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
-        # The executor package takes as long as all the others together.
-        packages: [executor, others]
+        include:
+          - name: executor-codex
+            run: go test ./internal/runtime/executor -run Codex
+          - name: executor
+            run: go test ./internal/runtime/executor -skip Codex
+          - name: others-1
+            run: go list ./... | grep -v '/internal/runtime/executor$' | awk 'NR % 3 == 1' | xargs go test
+          - name: others-2
+            run: go list ./... | grep -v '/internal/runtime/executor$' | awk 'NR % 3 == 2' | xargs go test
+          - name: others-3
+            run: go list ./... | grep -v '/internal/runtime/executor$' | awk 'NR % 3 == 0' | xargs go test
+          - name: vet
+            run: go vet ./...
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -53,13 +66,7 @@ jobs:
             /home/runner/.cache/go-build
           key: setup-go-Linux-arm64-${{ github.run_id }}
           restore-keys: setup-go-Linux-arm64-
-      - parallel:
-          - if: matrix.packages == 'executor'
-            run: go test ./internal/runtime/executor -run Codex
-          - if: matrix.packages == 'executor'
-            run: go test ./internal/runtime/executor -skip Codex
-          - if: matrix.packages == 'others'
-            run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
+      - run: ${{ matrix.run }}
 
   console:
     runs-on: ubuntu-24.04-arm
@@ -99,7 +106,6 @@ jobs:
           cp catalog/models/*.json internal/registry/models/
           go test ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'
       - parallel:
-          - run: go vet ./...
           - name: Verify usage delivery and build the API image
             working-directory: console
             env:
@@ -136,7 +142,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The branch rule and the upstream sync both require a job with this name.
+  # The branch rule requires a job with this name.
   verify:
     needs: [go, console]
     if: always()

@@ -24,6 +24,13 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 - A version is the CLIProxyAPI version plus the run number, such as `8.2.0.57`. It never changes once published.
 - [plan-release.sh](.github/scripts/plan-release.sh) decides which images a commit ships.
 
+## CLIProxyAPI releases
+Every day, [sync-upstream.yml](.github/workflows/sync-upstream.yml) puts the newest release and models on `main` when `verify` passes on that exact commit, then starts Release. A failed run says why in one line:
+- **Conflict:** run the same steps as [sync-upstream.sh](.github/scripts/sync-upstream.sh) on a branch, resolve the conflict so that our changes keep working, and open a pull request.
+- **Failed tests:** the commit is on `sync/cliproxyapi`. Fix it there and open a pull request. The next run replaces that branch unless it has your commits.
+
+Keep the `Upstream-Commit: <full SHA>` line in the squash message, and the release links in `README.md`. The next import starts from them. After a revert, the same release never comes back by itself. Ask the owner before importing a new major version.
+
 ## Config
 - Default config: `config.yaml` (template: `config.example.yaml`)
 - `.env` is auto-loaded from the working directory

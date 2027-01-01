@@ -75,8 +75,7 @@ func TestOAuthSessionStoreCompleteProviderSkipsCompletedSessions(t *testing.T) {
 }
 
 func TestGetOAuthSessionHidesCompletedSession(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	store := freshOAuthSessionStoreForTest(t, time.Minute)
 	store.Register("completed-state", "codex")
 	store.Complete("completed-state")
 
@@ -92,8 +91,7 @@ func TestGetOAuthSessionHidesCompletedSession(t *testing.T) {
 }
 
 func TestGetAuthStatusRejectsUnknownStateAndAcceptsCompletedState(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	store := freshOAuthSessionStoreForTest(t, time.Minute)
 
 	handler := &Handler{}
 	router := gin.New()
@@ -113,8 +111,7 @@ func TestGetAuthStatusRejectsUnknownStateAndAcceptsCompletedState(t *testing.T) 
 }
 
 func TestOAuthCallbackRejectsCompletedSession(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	store := freshOAuthSessionStoreForTest(t, time.Minute)
 	store.Register("completed-state", "codex")
 	store.Complete("completed-state")
 
@@ -205,8 +202,7 @@ func TestOAuthSessionStoreCancelIgnoresErrorSession(t *testing.T) {
 }
 
 func TestCancelOAuthSessionAndCallbackRejectAfterCancel(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	store := freshOAuthSessionStoreForTest(t, time.Minute)
 	store.Register("callback-state", "anthropic")
 
 	if !CancelOAuthSession("callback-state") {
@@ -226,8 +222,7 @@ func TestCancelOAuthSessionAndCallbackRejectAfterCancel(t *testing.T) {
 }
 
 func TestGuardOAuthSessionPendingForSave(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	store := freshOAuthSessionStoreForTest(t, time.Minute)
 
 	providers := []string{"anthropic", "codex", "antigravity", "xai", "kimi", "kimi-ai", "kimi.ai", "meta"}
 	for _, provider := range providers {
@@ -261,8 +256,7 @@ func TestGuardOAuthSessionPendingForSave(t *testing.T) {
 }
 
 func TestCancelAuthSessionHandler(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	store := freshOAuthSessionStoreForTest(t, time.Minute)
 	store.Register("device-state", "xai")
 
 	handler := &Handler{}
@@ -332,13 +326,4 @@ func performOAuthCancelRequest(t *testing.T, router http.Handler, state string) 
 		bodyStatus: body.Status,
 		cancelled:  body.Cancelled,
 	}
-}
-
-func replaceOAuthSessionStoreForTest(t *testing.T, store *oauthSessionStore) {
-	t.Helper()
-	original := oauthSessions
-	oauthSessions = store
-	t.Cleanup(func() {
-		oauthSessions = original
-	})
 }

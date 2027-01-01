@@ -95,7 +95,9 @@ gh() {
       jq -n --arg tree "$TREE" --arg base "$parent" --argjson signed "${SIGNED:-true}" --arg msg "$message" '
         {author:{id:41898282},parents:[{sha:$base}],commit:{tree:{sha:$tree},verification:{verified:$signed},
           message:("build: sync CLIProxyAPI v8.1.2\n\n"+$msg)}}' ;;
-    run) echo "${URL-https://github.com/$repo/actions/runs/42}" ;;
+    run)
+      if [[ $3 == go-cache.yml ]]; then echo cache >> calls; [[ ! ${NO_CACHE:-} ]] || return 1; fi
+      echo "${URL-https://github.com/$repo/actions/runs/42}" ;;
     watch) [[ $3 == 42 ]] ;;
     */actions/runs/42)
       jq -n --arg sha "${HEAD_SHA:-$RELEASE}" '{head_sha:$sha,event:"workflow_dispatch",path:".github/workflows/verify.yml",conclusion:"success"}' ;;
@@ -129,13 +131,15 @@ expect_publish() {
   diff -u <(echo "$1") actual
 }
 expect_publish "$url"
-diff -u <(printf '%s\n' branch commit status promote) calls
+diff -u <(printf '%s\n' branch commit status promote cache) calls
 : > calls
 REF=$FORK expect_publish "$url"
-diff -u <(printf '%s\n' commit status promote) calls
+diff -u <(printf '%s\n' commit status promote cache) calls
 : > calls
 REF=$RELEASE expect_publish "$url"
-diff -u <(printf '%s\n' status promote) calls
+diff -u <(printf '%s\n' status promote cache) calls
+: > calls
+NO_CACHE=1 REF=$RELEASE expect_publish "$url"
 : > calls
 if URL='' REF=$RELEASE bash "$sync" publish; then exit 1; fi
 if HEAD_SHA=$BASE REF=$RELEASE bash "$sync" publish; then exit 1; fi

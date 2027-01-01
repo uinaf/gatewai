@@ -158,6 +158,9 @@ publish() {
   if [[ $(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha) == "$ref" ]]; then
     gh api "repos/$repo/git/refs/heads/$branch" -X DELETE
   fi
+  # This push starts no workflow, so refresh the Go cache for pull requests here.
+  gh workflow run go-cache.yml --repo "$repo" --ref main >/dev/null ||
+    echo "::warning::Go cache not refreshed; start go-cache.yml by hand" >&2
 }
 
 case $1 in

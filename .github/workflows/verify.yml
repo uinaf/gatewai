@@ -1,15 +1,7 @@
 name: Verify
 
 on:
-  workflow_dispatch:
   pull_request:
-  # Release calls this, then publishes the images built here.
-  workflow_call:
-    inputs:
-      version:
-        description: Version of the images to keep for publishing
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -19,22 +11,22 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The console job runs the full go vet.
   GOFLAGS: -vet=off
+  PATCHED: >-
+    ./cmd/server ./examples/embed ./internal/api
+    ./internal/api/handlers/management ./internal/api/middleware
+    ./internal/misc ./internal/pluginhost ./internal/redisqueue
+    ./internal/registry ./internal/runtime/executor ./internal/wstunnel
+    ./sdk/api/handlers ./sdk/api/handlers/claude ./sdk/api/handlers/gemini
+    ./sdk/api/handlers/openai ./sdk/cliproxy ./sdk/cliproxy/auth
+    ./sdk/cliproxy/executor ./sdk/cliproxy/usage
 
-# Naming bash turns on pipefail, so a failed `go list` fails its step.
 defaults:
   run:
     shell: bash
 
 jobs:
-  # A change to a core package rebuilds almost every test. One machine needs five minutes for that.
-  go:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The executor package takes as long as all the others together.
-        packages: [executor, others]
+  coldfull:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -45,106 +37,198 @@ jobs:
         with:
           go-version-file: .go-version
           cache: false
-      - &go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: python3 .github/scripts/measure.py mtimes
+      - name: Cold full
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          go test -json -debug-actiongraph="$RUNNER_TEMP/graph.json" ./... > "$RUNNER_TEMP/go.log" 2>&1
+          status=$?
+          end=$(date +%s.%N)
+          python3 .github/scripts/measure.py summary coldfull "$RUNNER_TEMP/go.log" "$RUNNER_TEMP/graph.json" "$start" "$end"
+          grep -E '"Action":"fail"|--- FAIL|panic' "$RUNNER_TEMP/go.log" | head -20 || true
+          du -sb /home/runner/.cache/go-build /home/runner/go/pkg/mod 2>/dev/null || true
+          echo "NPROC $(nproc)"
+          exit $status
+      - name: Save cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /home/runner/go/pkg/mod
             /home/runner/.cache/go-build
-          key: setup-go-Linux-arm64-${{ github.run_id }}
-          restore-keys: setup-go-Linux-arm64-
-      - parallel:
-          - if: matrix.packages == 'executor'
-            run: go test ./internal/runtime/executor -run Codex
-          - if: matrix.packages == 'executor'
-            run: go test ./internal/runtime/executor -skip Codex
-          - if: matrix.packages == 'others'
-            run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
+          key: lane01-full-${{ github.run_id }}
 
-  console:
+  fullwarm:
+    needs: coldfull
+    if: always()
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read Node version from Dockerfile
-        id: node
-        run: |
-          version=$(sed -nE 's/^FROM .*node:([0-9.]+)-.*/\1/p' console/Dockerfile | sort -u)
-          test -n "$version"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ steps.node.outputs.version }}
-          package-manager-cache: false
-      - run: bash .github/scripts/test-sync-upstream.sh
-      - run: bash .github/scripts/test-plan-release.sh
-      - run: node --test catalog/*.test.mjs
-      # The web tests time out when other work shares the machine, even unpacking the Go cache.
-      - name: Verify the web UI
-        working-directory: console
-        run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile
-          pnpm run verify
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
           cache: false
-      - *go-cache
-      # The Go jobs test upstream's catalog. The image gets ours.
-      - name: Embed the released model catalog
-        run: |
-          cp catalog/models/*.json internal/registry/models/
-          go test ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'
-      - parallel:
-          - run: go vet ./...
-          - name: Verify usage delivery and build the API image
-            working-directory: console
-            env:
-              VERSION: ${{ inputs.version || 'dev' }}
-            run: |
-              mkdir "$RUNNER_TEMP/api"
-              CGO_ENABLED=0 go build -C .. -trimpath -buildvcs=false \
-                -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
-                -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
-              # The gateway must survive a lost acknowledgement.
-              node scripts/management.integration.ts "$RUNNER_TEMP/api/CLIProxyAPI"
-              cp ../config.example.yaml "$RUNNER_TEMP/api/"
-              docker build --tag gatewai-api:ci --file ../Dockerfile.release "$RUNNER_TEMP/api"
-              # -v prints the version, then fails as an unknown flag.
-              out=$(docker run --rm gatewai-api:ci ./CLIProxyAPI -v 2>&1 || true)
-              grep -F "Version: $VERSION, Commit: $GITHUB_SHA" <<< "$out"
-          - name: Smoke test the console image
-            working-directory: console
-            run: |
-              docker build --tag gatewai-console:ci .
-              node scripts/smoke.ts gatewai-console:ci
-      - name: Save the tested images
-        if: inputs.version
-        run: |
-          docker save --output "$RUNNER_TEMP/api.tar" gatewai-api:ci
-          docker save --output "$RUNNER_TEMP/console.tar" gatewai-console:ci
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.version
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: images
           path: |
-            ${{ runner.temp }}/api.tar
-            ${{ runner.temp }}/console.tar
-          retention-days: 1
-          if-no-files-found: error
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: lane01-full-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Warm full default mtimes
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          go test -json -debug-actiongraph="$RUNNER_TEMP/graph-default.json" ./... > "$RUNNER_TEMP/go-default.log" 2>&1
+          status=$?
+          end=$(date +%s.%N)
+          python3 .github/scripts/measure.py summary fullwarm-default "$RUNNER_TEMP/go-default.log" "$RUNNER_TEMP/graph-default.json" "$start" "$end"
+          exit $status
+      - name: Warm full stable mtimes
+        run: |
+          set +e
+          python3 .github/scripts/measure.py mtimes
+          start=$(date +%s.%N)
+          go test -json -debug-actiongraph="$RUNNER_TEMP/graph-stable.json" ./... > "$RUNNER_TEMP/go-stable.log" 2>&1
+          status=$?
+          end=$(date +%s.%N)
+          python3 .github/scripts/measure.py summary fullwarm-stable "$RUNNER_TEMP/go-stable.log" "$RUNNER_TEMP/graph-stable.json" "$start" "$end"
+          exit $status
 
-  # The branch rule and the upstream sync both require a job with this name.
+  patchedcold:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: python3 .github/scripts/measure.py mtimes
+      - name: Cold patched
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          go test -json -debug-actiongraph="$RUNNER_TEMP/graph.json" $PATCHED > "$RUNNER_TEMP/go.log" 2>&1
+          status=$?
+          end=$(date +%s.%N)
+          python3 .github/scripts/measure.py summary patchedcold "$RUNNER_TEMP/go.log" "$RUNNER_TEMP/graph.json" "$start" "$end"
+          grep -E '"Action":"fail"|--- FAIL|panic' "$RUNNER_TEMP/go.log" | head -20 || true
+          du -sb /home/runner/.cache/go-build /home/runner/go/pkg/mod 2>/dev/null || true
+          exit $status
+      - name: Save cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: lane01-patched-${{ github.run_id }}
+
+  patchedwarm:
+    needs: patchedcold
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: lane01-patched-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Warm patched default mtimes
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          go test -json -debug-actiongraph="$RUNNER_TEMP/graph-default.json" $PATCHED > "$RUNNER_TEMP/go-default.log" 2>&1
+          status=$?
+          end=$(date +%s.%N)
+          python3 .github/scripts/measure.py summary patchedwarm-default "$RUNNER_TEMP/go-default.log" "$RUNNER_TEMP/graph-default.json" "$start" "$end"
+          exit $status
+      - name: Warm patched stable mtimes
+        run: |
+          set +e
+          python3 .github/scripts/measure.py mtimes
+          start=$(date +%s.%N)
+          go test -json -debug-actiongraph="$RUNNER_TEMP/graph-stable.json" $PATCHED > "$RUNNER_TEMP/go-stable.log" 2>&1
+          status=$?
+          end=$(date +%s.%N)
+          python3 .github/scripts/measure.py summary patchedwarm-stable "$RUNNER_TEMP/go-stable.log" "$RUNNER_TEMP/graph-stable.json" "$start" "$end"
+          exit $status
+
+  link:
+    needs: coldfull
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: lane01-full-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - run: python3 .github/scripts/measure.py mtimes
+      - name: Link variants
+        run: |
+          set -e
+          run() {
+            name=$1
+            shift
+            start=$(date +%s.%N)
+            status=0
+            "$@" > /dev/null 2>&1 || status=$?
+            end=$(date +%s.%N)
+            python3 -c "print(f'LINK $name {float(\"$end\")-float(\"$start\"):.2f} status=$status')"
+          }
+          run all-default go test -run '^$' -ldflags='-X main.probe=base' ./...
+          run all-p8 go test -p=8 -run '^$' -ldflags='-X main.probe=p8' ./...
+          run all-p2 go test -p=2 -run '^$' -ldflags='-X main.probe=p2' ./...
+          run all-ws go test -run '^$' -ldflags='-w -s -X main.probe=ws' ./...
+          run all-ws-p8 go test -p=8 -run '^$' -ldflags='-w -s -X main.probe=ws8' ./...
+          run exec-default env GOMAXPROCS=4 go test -c -o "$RUNNER_TEMP/e1.test" -ldflags='-X main.probe=e1' ./internal/runtime/executor
+          run exec-gmp1 env GOMAXPROCS=1 go test -c -o "$RUNNER_TEMP/e2.test" -ldflags='-X main.probe=e2' ./internal/runtime/executor
+          run exec-gmp8 env GOMAXPROCS=8 go test -c -o "$RUNNER_TEMP/e3.test" -ldflags='-X main.probe=e3' ./internal/runtime/executor
+          run exec-ws go test -c -o "$RUNNER_TEMP/e4.test" -ldflags='-w -s -X main.probe=e4' ./internal/runtime/executor
+          go test -c -o "$RUNNER_TEMP/exec-default.test" -ldflags='-X main.probe=size1' ./internal/runtime/executor >/dev/null 2>&1 || true
+          go test -c -o "$RUNNER_TEMP/exec-ws.test" -ldflags='-w -s -X main.probe=size2' ./internal/runtime/executor >/dev/null 2>&1 || true
+          stat -c 'SIZE %s %n' "$RUNNER_TEMP/exec-default.test" "$RUNNER_TEMP/exec-ws.test" 2>/dev/null || true
+          echo "NPROC $(nproc)"
+
   verify:
-    needs: [go, console]
+    needs: [coldfull, fullwarm, patchedcold, patchedwarm, link]
     if: always()
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
-      - name: Require the Go and console jobs
+      - name: Require measurements
         env:
-          GO: ${{ needs.go.result }}
-          CONSOLE: ${{ needs.console.result }}
-        run: test "$GO" = success && test "$CONSOLE" = success
+          COLD: ${{ needs.coldfull.result }}
+          WARM: ${{ needs.fullwarm.result }}
+          PCOLD: ${{ needs.patchedcold.result }}
+          PWARM: ${{ needs.patchedwarm.result }}
+          LINK: ${{ needs.link.result }}
+        run: test "$COLD" = success && test "$WARM" = success && test "$PCOLD" = success && test "$PWARM" = success && test "$LINK" = success

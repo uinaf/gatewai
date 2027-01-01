@@ -354,7 +354,7 @@ func TestRegisterModelsForAuthBatch_ConsistentConfigSnapshotAcrossConcurrentComm
 	})
 
 	var committed atomic.Bool
-	modelRegistrationTaskHook = func(string) {
+	modelRegistrationTaskHook = func() {
 		if committed.CompareAndSwap(false, true) {
 			service.commitConfigUpdate(updatedCfg.CloneForRuntime())
 		}

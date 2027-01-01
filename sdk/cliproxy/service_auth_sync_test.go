@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -782,7 +781,7 @@ func TestHandleAuthUpdates_ModelRegistrationDoesNotHoldAuthUpdateLock(t *testing
 	started := make(chan struct{})
 	block := make(chan struct{})
 	var first atomic.Bool
-	modelRegistrationTaskHook = func(string) {
+	modelRegistrationTaskHook = func() {
 		if first.CompareAndSwap(false, true) {
 			close(started)
 			<-block
@@ -948,7 +947,7 @@ func TestHandleAuthUpdates_StaleDisableRegistrationDoesNotDropNewerEnable(t *tes
 	started := make(chan struct{})
 	block := make(chan struct{})
 	var first atomic.Bool
-	modelRegistrationTaskHook = func(string) {
+	modelRegistrationTaskHook = func() {
 		if first.CompareAndSwap(false, true) {
 			close(started)
 			<-block
@@ -1047,18 +1046,13 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 
 	bStarted := make(chan struct{})
 	bBlock := make(chan struct{})
-	releaseB := sync.OnceFunc(func() { close(bBlock) })
-	var updates sync.WaitGroup
-	modelRegistrationTaskHook = func(id string) {
-		if id == authBID {
-			close(bStarted)
-			<-bBlock
-		}
-	}
+	authB.Runtime = &uinafBlockingRuntime{started: bStarted, release: bBlock}
 	t.Cleanup(func() {
-		releaseB()
-		updates.Wait()
-		modelRegistrationTaskHook = nil
+		select {
+		case <-bBlock:
+		default:
+			close(bBlock)
+		}
 	})
 
 	updateA := watcher.AuthUpdate{Action: watcher.AuthUpdateActionModify, ID: authAID, Auth: authA}
@@ -1067,29 +1061,29 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 	updateB.SetRevision(1)
 
 	finishedBatch := make(chan struct{})
-	updates.Go(func() {
+	go func() {
 		defer close(finishedBatch)
 		service.handleAuthUpdates(context.Background(), []watcher.AuthUpdate{updateA, updateB})
-	})
+	}()
 
 	select {
 	case <-bStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatal("auth B registration in batch did not start")
+		t.Fatal("second auth registration in batch did not start")
 	}
 
 	doneA := make(chan struct{})
-	updates.Go(func() {
+	go func() {
 		service.handleAuthUpdate(context.Background(), updateA)
 		close(doneA)
-	})
+	}()
 	select {
 	case <-doneA:
 	case <-time.After(2 * time.Second):
 		t.Fatal("auth A hook wait blocked on unrelated auth B registration")
 	}
 
-	releaseB()
+	close(bBlock)
 	select {
 	case <-finishedBatch:
 	case <-time.After(2 * time.Second):

@@ -6,11 +6,11 @@ type Outcome = "ok" | "fail" | "skip";
 const results: Array<[Outcome, string]> = [];
 const report = (outcome: Outcome, message: string) => results.push([outcome, message]);
 
-const wanted = readFileSync(".node-version", "utf8").trim();
+const wanted = /FROM .*?node:([\d.]+)-/.exec(readFileSync("Dockerfile", "utf8"))?.[1] ?? "unknown";
 const running = process.versions.node;
 report(
 	running === wanted ? "ok" : running.split(".")[0] === wanted.split(".")[0] ? "ok" : "fail",
-	`node ${running} (.node-version ${wanted})${running === wanted ? "" : "; use the pinned version for parity"}`,
+	`node ${running} (Dockerfile ${wanted})${running === wanted ? "" : "; use the pinned version for parity"}`,
 );
 
 const packageManager = (

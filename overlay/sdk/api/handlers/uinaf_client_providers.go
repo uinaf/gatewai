@@ -259,3 +259,6 @@ func IsUinafModelNotAllowed(err error) bool {
 	var rejection *uinafModelNotAllowedError
 	return errors.As(err, &rejection)
 }
+
+// uinafTimingProbe exists only to measure a small change.
+const uinafTimingProbe = "probe"

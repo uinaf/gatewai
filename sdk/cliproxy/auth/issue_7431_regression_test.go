@@ -61,6 +61,7 @@ func TestIssue7431_LargeWeightedPoolRotatesAcrossTransientExclusionsAndCooldowns
 			reg := registry.GetGlobalRegistry()
 			authIDs := make([]string, totalCreds)
 			failSet := make(map[string]bool)
+			registerCtx := WithDeferredAPIKeyModelAliasRebuild(WithSkipPersist(t.Context()))
 			for i := 0; i < totalCreds; i++ {
 				id := fmt.Sprintf("thk-%s-%04d", name, i)
 				authIDs[i] = id
@@ -80,10 +81,11 @@ func TestIssue7431_LargeWeightedPoolRotatesAcrossTransientExclusionsAndCooldowns
 					},
 				}
 				reg.RegisterClient(id, providerKey, []*registry.ModelInfo{{ID: model}})
-				if _, errReg := manager.Register(WithSkipPersist(t.Context()), auth); errReg != nil {
+				if _, errReg := manager.Register(registerCtx, auth); errReg != nil {
 					t.Fatalf("register %s: %v", id, errReg)
 				}
 			}
+			manager.RefreshAPIKeyModelAlias()
 			t.Cleanup(func() {
 				for _, id := range authIDs {
 					reg.UnregisterClient(id)
@@ -398,6 +400,7 @@ func TestIssue7431_LargeWeightedPoolEdgeCases(t *testing.T) {
 		manager := NewManager(nil, sel, nil)
 		manager.RegisterExecutor(&mockCustomErrorExecutor{identifier: providerKey})
 		reg := registry.GetGlobalRegistry()
+		registerCtx := WithDeferredAPIKeyModelAliasRebuild(ctx)
 
 		for i := 0; i < 1030; i++ {
 			id := fmt.Sprintf("prio-hi-%04d", i)
@@ -411,7 +414,7 @@ func TestIssue7431_LargeWeightedPoolEdgeCases(t *testing.T) {
 					"weight":       "5",
 				},
 			}
-			if _, errReg := manager.Register(ctx, auth); errReg != nil {
+			if _, errReg := manager.Register(registerCtx, auth); errReg != nil {
 				t.Fatalf("register %s: %v", id, errReg)
 			}
 			reg.RegisterClient(id, providerKey, []*registry.ModelInfo{{ID: model}})
@@ -427,11 +430,12 @@ func TestIssue7431_LargeWeightedPoolEdgeCases(t *testing.T) {
 				"weight":       "5",
 			},
 		}
-		if _, errReg := manager.Register(ctx, lowAuth); errReg != nil {
+		if _, errReg := manager.Register(registerCtx, lowAuth); errReg != nil {
 			t.Fatalf("register lowAuth: %v", errReg)
 		}
 		reg.RegisterClient(lowAuth.ID, providerKey, []*registry.ModelInfo{{ID: model}})
 		t.Cleanup(func() { reg.UnregisterClient(lowAuth.ID) })
+		manager.RefreshAPIKeyModelAlias()
 
 		picked, _, errPick := manager.pickNext(ctx, providerKey, model, cliproxyexecutor.Options{}, nil)
 		if errPick != nil || picked == nil || picked.ID != "prio-hi-0000" {
@@ -808,6 +812,7 @@ func TestIssue7431_DynamicPoolBoundsAndReservationLifecycle(t *testing.T) {
 		reg := registry.GetGlobalRegistry()
 
 		allAuths := make([]*Auth, 0, 1031)
+		registerCtx := WithDeferredAPIKeyModelAliasRebuild(ctx)
 		for i := 0; i < 1030; i++ {
 			id := fmt.Sprintf("wrr-reb-%04d", i)
 			a := &Auth{
@@ -818,12 +823,13 @@ func TestIssue7431_DynamicPoolBoundsAndReservationLifecycle(t *testing.T) {
 			}
 			reg.RegisterClient(id, providerA, []*registry.ModelInfo{{ID: model}})
 			t.Cleanup(func() { reg.UnregisterClient(id) })
-			registered, errReg := manager.Register(WithSkipPersist(ctx), a)
+			registered, errReg := manager.Register(registerCtx, a)
 			if errReg != nil {
 				t.Fatalf("Register %s: %v", id, errReg)
 			}
 			allAuths = append(allAuths, registered)
 		}
+		manager.RefreshAPIKeyModelAlias()
 
 		for i := 0; i < 3; i++ {
 			picked, _, errPick := manager.pickNext(ctx, providerA, model, cliproxyexecutor.Options{}, nil)
@@ -1102,17 +1108,19 @@ func TestIssue7431_SameLayerForceCooldownAndPersistenceAndEpochRaces(t *testing.
 		mgr.RegisterExecutor(&mockCustomErrorExecutor{identifier: providerKey})
 		reg := registry.GetGlobalRegistry()
 
+		registerCtx := WithDeferredAPIKeyModelAliasRebuild(ctx)
 		for i := 0; i < 1030; i++ {
 			id := fmt.Sprintf("fr-auth-%04d", i)
 			reg.RegisterClient(id, providerKey, []*registry.ModelInfo{{ID: model}})
 			t.Cleanup(func() { reg.UnregisterClient(id) })
-			if _, errReg := mgr.Register(WithSkipPersist(ctx), &Auth{
+			if _, errReg := mgr.Register(registerCtx, &Auth{
 				ID: id, Provider: providerKey, Status: StatusActive,
 				Attributes: map[string]string{"provider_key": providerKey, "weight": "1"},
 			}); errReg != nil {
 				t.Fatalf("register %s: %v", id, errReg)
 			}
 		}
+		mgr.RefreshAPIKeyModelAlias()
 
 		// Pick once so fr-auth-0000 (epoch 1) enters largeStates.
 		picked1, _, errPick1 := mgr.pickNext(ctx, providerKey, model, cliproxyexecutor.Options{}, nil)
@@ -1272,14 +1280,16 @@ func TestIssue7431_SameLayerForceCooldownAndPersistenceAndEpochRaces(t *testing.
 		mgr := NewManager(nil, schedSel, nil)
 		mgr.RegisterExecutor(&mockCustomErrorExecutor{identifier: "codex"})
 		reg := registry.GetGlobalRegistry()
+		registerCtx := WithDeferredAPIKeyModelAliasRebuild(ctx)
 		for _, a := range all {
 			id := a.ID
 			reg.RegisterClient(id, "codex", []*registry.ModelInfo{{ID: model}})
 			t.Cleanup(func() { reg.UnregisterClient(id) })
-			if _, errReg := mgr.Register(WithSkipPersist(ctx), a.Clone()); errReg != nil {
+			if _, errReg := mgr.Register(registerCtx, a.Clone()); errReg != nil {
 				t.Fatalf("Register %s: %v", id, errReg)
 			}
 		}
+		mgr.RefreshAPIKeyModelAlias()
 		for i := 0; i < 3; i++ {
 			picked, _, errPickSched := mgr.pickNext(wsCtx, "codex", model, cliproxyexecutor.Options{}, nil)
 			if errPickSched != nil || picked == nil || picked.ID != fmt.Sprintf("codex-ws-%04d", i) {
@@ -1539,14 +1549,16 @@ func TestIssue7431_SameLayerForceCooldownAndPersistenceAndEpochRaces(t *testing.
 		mgr := NewManager(nil, schedSel, nil)
 		mgr.RegisterExecutor(&mockCustomErrorExecutor{identifier: "codex"})
 		reg := registry.GetGlobalRegistry()
+		registerCtx := WithDeferredAPIKeyModelAliasRebuild(ctx)
 		for _, a := range all {
 			id := a.ID
 			reg.RegisterClient(id, "codex", []*registry.ModelInfo{{ID: model}})
 			t.Cleanup(func() { reg.UnregisterClient(id) })
-			if _, errReg := mgr.Register(WithSkipPersist(ctx), a.Clone()); errReg != nil {
+			if _, errReg := mgr.Register(registerCtx, a.Clone()); errReg != nil {
 				t.Fatalf("Register %s: %v", id, errReg)
 			}
 		}
+		mgr.RefreshAPIKeyModelAlias()
 		pinOpts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.PinnedAuthMetadataKey: "codex-http-0000"}}
 		if _, _, errP1 := mgr.pickNext(wsCtx, "codex", model, pinOpts, nil); errP1 != nil {
 			t.Fatalf("scheduler pinned pick before WS cooldown: %v", errP1)

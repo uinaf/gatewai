@@ -19,7 +19,7 @@ index 8b59612dde5942d2f7144978d5ccdd1634ae439e..ddb99bc858f9a2e1c0e216a822b7fbea
  	}
  	if cliproxyexecutor.DownstreamWebsocket(ctx) {
 diff --git a/sdk/api/handlers/openai/openai_responses_websocket.go b/sdk/api/handlers/openai/openai_responses_websocket.go
-index 261f064c85c38c487f36ba86ff42b74472e5b83b..ed22a5cfdff7143a86772d2707505607b8232e17 100644
+index 261f064c85c38c487f36ba86ff42b74472e5b83b..8f0fffa816584c6d13f7542efc8473091819fc4d 100644
 --- a/sdk/api/handlers/openai/openai_responses_websocket.go
 +++ b/sdk/api/handlers/openai/openai_responses_websocket.go
 @@ -686,6 +686,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
@@ -82,7 +82,7 @@ index 261f064c85c38c487f36ba86ff42b74472e5b83b..ed22a5cfdff7143a86772d2707505607
  			cliCtx = cliproxyexecutor.WithLocalWebsocketTurnTracker(cliCtx)
  			cliCtx = cliproxyexecutor.WithDuplexWebsocketTerminalErrorTracker(cliCtx)
  			cliCtx = cliproxyexecutor.WithWebsocketInputEpoch(cliCtx, &inputEpoch, msgEpoch)
-+			retryOverHTTP := codexRetry.arm(duplexInput == nil && !(nativeWebsocketPassthrough && requestRequiresCurrentUpstreamWebsocket))
++			attempt := codexRetry.arm(duplexInput == nil && !(nativeWebsocketPassthrough && requestRequiresCurrentUpstreamWebsocket))
 +			cliCtx = codexRetry.withHTTPUpstream(cliCtx)
  			if duplexInput != nil {
  				cliCtx = cliproxyexecutor.WithWebsocketInput(cliCtx, duplexInput)
@@ -91,7 +91,7 @@ index 261f064c85c38c487f36ba86ff42b74472e5b83b..ed22a5cfdff7143a86772d2707505607
  			cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
  				preserveNativeOutput.Store(false)
  				codexDuplexStream.Store(false)
-+				codexRetry.codexSelected.Store(false)
++				attempt.codexSelected.Store(false)
  				cliproxyexecutor.ResetLocalWebsocketTurn(cliCtx)
  				cliproxyexecutor.ResetDuplexWebsocketTerminalErrorTracker(cliCtx)
  				authID = strings.TrimSpace(authID)
@@ -99,7 +99,7 @@ index 261f064c85c38c487f36ba86ff42b74472e5b83b..ed22a5cfdff7143a86772d2707505607
  				attemptedUpstreamMode = upstreamModeForAuth(selectedAuth)
  				codexDuplexStream.Store(duplexInput != nil && attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
  				preserveNativeOutput.Store(nativeRequest && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
-+				codexRetry.codexSelected.Store(strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
++				attempt.codexSelected.Store(strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
  			})
  			if executionAuthID != "" && !isPluginExecutorRoute {
  				cliCtx = handlers.WithPinnedAuthID(cliCtx, executionAuthID)
@@ -109,8 +109,8 @@ index 261f064c85c38c487f36ba86ff42b74472e5b83b..ed22a5cfdff7143a86772d2707505607
  					toolCacheTurn:      toolCacheTurn,
 -					suppressError:      replayPinnedAuthFailure,
 -					onDownstreamCommit: func() { downstreamCommitted.Store(true) },
-+					suppressError:      codexRetry.suppressError(retryOverHTTP, replayPinnedAuthFailure),
-+					onDownstreamCommit: func() { codexRetry.commit(&downstreamCommitted, retryOverHTTP) },
++					suppressError:      attempt.suppressError(replayPinnedAuthFailure),
++					onDownstreamCommit: func() { attempt.commit(&downstreamCommitted) },
  					localInterrupt:     localInterrupt,
  					websocketOwned: func() bool {
  						return attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
@@ -118,7 +118,7 @@ index 261f064c85c38c487f36ba86ff42b74472e5b83b..ed22a5cfdff7143a86772d2707505607
  				}
  				return
  			}
-+			if codexRetry.handleTooBig(forwardErrMsg, retryOverHTTP, payload, msgEpoch, passthroughSessionID) {
++			if attempt.handleTooBig(forwardErrMsg, payload, msgEpoch, passthroughSessionID) {
 +				break
 +			}
  			if forwardErrMsg != nil && cliproxyexecutor.IsUpstreamWebsocketTurnError(forwardErrMsg.Error) {

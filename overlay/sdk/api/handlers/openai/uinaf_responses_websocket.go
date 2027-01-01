@@ -51,10 +51,17 @@ func uinafUpstreamWebsocketMessageTooBig(err error) bool {
 // uinafResponsesWebsocketRetry carries the Codex 1009 HTTP retry state across
 // turns of one downstream websocket session.
 type uinafResponsesWebsocketRetry struct {
-	httpUpstream  bool
-	payload       []byte
-	epoch         uint64
-	armed         atomic.Bool
+	httpUpstream bool
+	payload      []byte
+	epoch        uint64
+	armed        atomic.Bool
+}
+
+// uinafResponsesWebsocketAttempt holds the retry state of one attempt. Its
+// codexSelected flag stays isolated from callbacks of other attempts.
+type uinafResponsesWebsocketAttempt struct {
+	retry         *uinafResponsesWebsocketRetry
+	retryOverHTTP bool
 	codexSelected atomic.Bool
 }
 
@@ -69,11 +76,10 @@ func (r *uinafResponsesWebsocketRetry) ignoreDisconnect(provider string, err err
 	return provider == "codex" && r.armed.Load() && uinafUpstreamWebsocketMessageTooBig(err)
 }
 
-func (r *uinafResponsesWebsocketRetry) arm(eligible bool) bool {
-	r.codexSelected.Store(false)
+func (r *uinafResponsesWebsocketRetry) arm(eligible bool) *uinafResponsesWebsocketAttempt {
 	retryOverHTTP := eligible && !r.httpUpstream
 	r.armed.Store(r.httpUpstream || retryOverHTTP)
-	return retryOverHTTP
+	return &uinafResponsesWebsocketAttempt{retry: r, retryOverHTTP: retryOverHTTP}
 }
 
 func (r *uinafResponsesWebsocketRetry) withHTTPUpstream(ctx context.Context) context.Context {
@@ -83,29 +89,29 @@ func (r *uinafResponsesWebsocketRetry) withHTTPUpstream(ctx context.Context) con
 	return ctx
 }
 
-func (r *uinafResponsesWebsocketRetry) messageTooBig(errMsg *interfaces.ErrorMessage, retryOverHTTP bool) bool {
-	return retryOverHTTP && r.armed.Load() && r.codexSelected.Load() && uinafUpstreamWebsocketMessageTooBig(errMsg.Error)
+func (a *uinafResponsesWebsocketAttempt) messageTooBig(errMsg *interfaces.ErrorMessage) bool {
+	return a.retryOverHTTP && a.retry.armed.Load() && a.codexSelected.Load() && uinafUpstreamWebsocketMessageTooBig(errMsg.Error)
 }
 
-func (r *uinafResponsesWebsocketRetry) suppressError(retryOverHTTP bool, replay func(*interfaces.ErrorMessage) bool) func(*interfaces.ErrorMessage) bool {
+func (a *uinafResponsesWebsocketAttempt) suppressError(replay func(*interfaces.ErrorMessage) bool) func(*interfaces.ErrorMessage) bool {
 	return func(errMsg *interfaces.ErrorMessage) bool {
-		return r.messageTooBig(errMsg, retryOverHTTP) || replay(errMsg)
+		return a.messageTooBig(errMsg) || replay(errMsg)
 	}
 }
 
-func (r *uinafResponsesWebsocketRetry) commit(committed *atomic.Bool, retryOverHTTP bool) {
-	if retryOverHTTP {
-		r.armed.Store(false)
+func (a *uinafResponsesWebsocketAttempt) commit(committed *atomic.Bool) {
+	if a.retryOverHTTP {
+		a.retry.armed.Store(false)
 	}
 	committed.Store(true)
 }
 
-func (r *uinafResponsesWebsocketRetry) handleTooBig(errMsg *interfaces.ErrorMessage, retryOverHTTP bool, payload []byte, epoch uint64, sessionID string) bool {
-	if errMsg == nil || !r.messageTooBig(errMsg, retryOverHTTP) {
+func (a *uinafResponsesWebsocketAttempt) handleTooBig(errMsg *interfaces.ErrorMessage, payload []byte, epoch uint64, sessionID string) bool {
+	if errMsg == nil || !a.messageTooBig(errMsg) {
 		return false
 	}
 	log.Infof("responses websocket: upstream message too big, retrying over HTTP id=%s", sessionID)
-	r.httpUpstream = true
-	r.payload, r.epoch = payload, epoch
+	a.retry.httpUpstream = true
+	a.retry.payload, a.retry.epoch = payload, epoch
 	return true
 }

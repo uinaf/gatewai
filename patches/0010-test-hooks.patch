@@ -6,7 +6,7 @@ Subject: [PATCH] test-hooks
 Let tests control replay and registration order. The server behaves the same. Upstream's shared hooks made these tests race.
 
 diff --git a/sdk/api/handlers/openai/openai_responses_websocket.go b/sdk/api/handlers/openai/openai_responses_websocket.go
-index ed22a5cfdff7143a86772d2707505607b8232e17..b2ab2605593c1d2a105428a9d13a1fcf1470c580 100644
+index 8f0fffa816584c6d13f7542efc8473091819fc4d..b96cc476ad132ae352c82ae0aeb5d19768d0adc9 100644
 --- a/sdk/api/handlers/openai/openai_responses_websocket.go
 +++ b/sdk/api/handlers/openai/openai_responses_websocket.go
 @@ -588,7 +588,7 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co

@@ -6,17 +6,15 @@ Subject: [PATCH] no-aistudio-relay
 Never open the AI Studio relay. Any client key could register there and receive other clients' requests.
 
 diff --git a/sdk/cliproxy/service_lifecycle.go b/sdk/cliproxy/service_lifecycle.go
-index 97773f5d5bd8a0bd4b742cd83d0c531ef670573e..984f0ef7f56e9d1125441d6adb8ce0029ec189d6 100644
+index d54788e5934889f42162310e0bfcae49e7a06e50..4f3532d03fbb86d0a79ae77eddfa9f2b21bfca02 100644
 --- a/sdk/cliproxy/service_lifecycle.go
 +++ b/sdk/cliproxy/service_lifecycle.go
-@@ -133,7 +133,9 @@ func (s *Service) Run(ctx context.Context) error {
+@@ -130,7 +130,7 @@ func (s *Service) Run(ctx context.Context) error {
  
  	// legacy clients removed; no caches to refresh
  
 -	s.ensureWebsocketGateway()
-+	// No AI Studio relay: any client key could open /v1/ws, register as an
-+	// aistudio credential, and receive other keys' requests. Without the gateway
-+	// the route, its executor, and its auths never exist.
++	// No AI Studio relay: a client key could open /v1/ws and receive other keys' requests.
  	if homeEnabled {
  		s.registerAvailableExecutors(ctx, executorRegistrationOptions{
  			includeBaseline: true,

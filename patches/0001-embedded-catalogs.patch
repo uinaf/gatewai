@@ -21,58 +21,14 @@ index b96303d3bdaa19220c1e1330329b38a5fe2e664c..c496c9093af8f55dfc4186588fe695b7
  # to official URLs. Files and URLs are refreshed every 3 hours and on source changes.
  # Home mode never loads the general catalog, even when explicitly configured.
 diff --git a/internal/registry/catalog_sources.go b/internal/registry/catalog_sources.go
-index 0610a3f2282137749c2cb2067582d790957cba6f..a7d8dabe5194623cef73b0f95874fe10fffaec7d 100644
+index 0610a3f2282137749c2cb2067582d790957cba6f..70524d7c0d89c0af7a2dac2042fb1ec1ec9b3e77 100644
 --- a/internal/registry/catalog_sources.go
 +++ b/internal/registry/catalog_sources.go
-@@ -76,6 +76,9 @@ func (u *catalogUpdater) configure(ctx context.Context, source string) {
+@@ -76,6 +76,7 @@ func (u *catalogUpdater) configure(ctx context.Context, source string) {
  }
  
  func (u *catalogUpdater) configureWithProxy(ctx context.Context, source, proxyURL string) {
-+	if uinafEmbedOnlyCatalogs && source == "" {
-+		source = embeddedCatalogSource
-+	}
++	source = uinafCatalogSource(source)
  	proxyKey := ""
  	if isRemoteCatalogSource(source) {
  		proxyKey = strings.TrimSpace(proxyURL)
-diff --git a/internal/registry/catalog_sources_test.go b/internal/registry/catalog_sources_test.go
-index f18ecbacb12ef9e14a159070effe8d102f097352..6e449e0bbc570c12b337d3e5ca87cc2610b6018d 100644
---- a/internal/registry/catalog_sources_test.go
-+++ b/internal/registry/catalog_sources_test.go
-@@ -504,37 +504,6 @@ func TestRefreshModelCatalogsOnDemand(t *testing.T) {
- 	if errAll := <-refreshDone; errAll != nil {
- 		t.Fatalf("RefreshModelCatalogs failed: %v", errAll)
- 	}
--
--	// Verify default source fallback reports the actual candidate URL that succeeded.
--	brokenPrimary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
--		w.WriteHeader(http.StatusInternalServerError)
--	}))
--	defer brokenPrimary.Close()
--	for _, ch := range []chan struct{}{generalPublished, codexPublished, devinPublished} {
--		for len(ch) > 0 {
--			<-ch
--		}
--	}
--	modelsURLs = []string{brokenPrimary.URL, generalSrv.URL}
--	UpdateModelCatalogSources(CatalogSources{
--		Catalog:      "",
--		CodexCatalog: codexSrv.URL,
--		DevinCatalog: devinSrv.URL,
--	}, false)
--	for _, ch := range []<-chan struct{}{generalPublished, codexPublished} {
--		select {
--		case <-ch:
--		case <-time.After(5 * time.Second):
--			t.Fatal("timed out waiting for fallback catalog publication")
--		}
--	}
--	fallbackRes, errFallback := RefreshModelCatalogs(ctx)
--	if errFallback != nil {
--		t.Fatalf("RefreshModelCatalogs with fallback failed: %v", errFallback)
--	}
--	if fallbackRes.Catalog != generalSrv.URL || fallbackRes.Sources.Catalog != generalSrv.URL || fallbackRes.Catalogs["catalog"].Source != generalSrv.URL {
--		t.Fatalf("expected fallback source %q, got %+v", generalSrv.URL, fallbackRes)
--	}
- }
- 
- func setCatalogFetchTimeoutForTest(t *testing.T, timeout time.Duration) {

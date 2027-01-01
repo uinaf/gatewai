@@ -3,7 +3,7 @@ From: uinaf <gatewai@localhost>
 Date: Fri, 1 Jan 2027 00:00:00 +0000
 Subject: [PATCH] steady-tests
 
-Stop upstream's tests from racing. Tests only, so a change here releases nothing.
+Fix upstream tests that race or fail. Tests and their data only, so a change here releases nothing. The image embeds catalog/models.
 
 diff --git a/internal/api/middleware/request_logging_test.go b/internal/api/middleware/request_logging_test.go
 index 4c2e636589680ba8793f773f322ba7dbb683fb30..00f4f5ba03bcdab7f28489a6447b30dc1f12fb4f 100644
@@ -83,6 +83,46 @@ index 91c25164c6786f8298ea76be1e7865bbad3d4138..712e0900c4c0b971aa59192608385885
  
  	cliRevoke := dialServerTunnel(t, httpSrv.URL, "key-revoke", wstunnel.RoleClient, "c-revoke", "Revoke Client")
  	_ = readServerTunnelJSON(t, cliRevoke)
+diff --git a/internal/registry/models/models.json b/internal/registry/models/models.json
+index eb4d4db6d0b220d41a10885ff544a2bc9a798756..952ce301f89a3b2cde2221b71a8dfccfbf6d49d2 100644
+--- a/internal/registry/models/models.json
++++ b/internal/registry/models/models.json
+@@ -4109,7 +4109,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+@@ -4596,7 +4596,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+@@ -5083,7 +5083,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+@@ -5570,7 +5570,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
 diff --git a/internal/runtime/executor/claude_issue_9432_test.go b/internal/runtime/executor/claude_issue_9432_test.go
 index bad02042069d149efba40a42ba5727dad12c5120..2a879dec5129b493cfa3cc657a4f3e4d0670d908 100644
 --- a/internal/runtime/executor/claude_issue_9432_test.go

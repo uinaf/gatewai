@@ -6,21 +6,15 @@ Subject: [PATCH] client-access
 Limit each client to its own models and providers. GATEWAI_CLIENT_PROVIDERS names what a key may use. Codex and Grok list only their own models.
 
 diff --git a/internal/api/server_routes.go b/internal/api/server_routes.go
-index cc382f1fbfd0e05bb1a17f0b882d1f9d7df13177..a7ef36b4c87f2faecb655b81df21248f58ca4a39 100644
+index cc382f1fbfd0e05bb1a17f0b882d1f9d7df13177..c8c177789c46869df6a541eb18bdf588ae49f6e2 100644
 --- a/internal/api/server_routes.go
 +++ b/internal/api/server_routes.go
-@@ -758,7 +758,13 @@ func (s *Server) handleGrokModels(c *gin.Context) {
+@@ -758,7 +758,7 @@ func (s *Server) handleGrokModels(c *gin.Context) {
  		}
  		models = grokModelsFromHomeEntries(entries)
  	} else {
 -		models = grokModelsFromRegistryInfos(registry.GetGlobalRegistry().GetAvailableModelInfos())
-+		infos := make([]*registry.ModelInfo, 0)
-+		for _, info := range registry.GetGlobalRegistry().GetAvailableModelInfos() {
-+			if info != nil && registry.UinafVisibleTo("xai", info.OwnedBy) && handlers.UinafKeyAllowsModel(c, info.ID) {
-+				infos = append(infos, info)
-+			}
-+		}
-+		models = grokModelsFromRegistryInfos(infos)
++		models = grokModelsFromRegistryInfos(uinafVisibleGrokModelInfos(c))
  	}
  	s.writeModelListResponse(c, "openai", grokbuild.BuildResponse(models))
  }
@@ -60,27 +54,26 @@ index c4ffb3a8b130ecb98384a8ce3f4722bc03ad8c41..7bd2dadc24c3426accd28622a97ab96d
  
  	for _, model := range availableModels {
 diff --git a/sdk/api/handlers/handlers_execution.go b/sdk/api/handlers/handlers_execution.go
-index ab58eab1797b4d19e7e1f8af75aeb6ab0734f823..335374795f0d20324d51b44cd52b29d844fd132e 100644
+index ab58eab1797b4d19e7e1f8af75aeb6ab0734f823..00ff29424f3d63f3a6c69d687f3a15796d76c5ec 100644
 --- a/sdk/api/handlers/handlers_execution.go
 +++ b/sdk/api/handlers/handlers_execution.go
-@@ -71,13 +71,11 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
+@@ -71,12 +71,13 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
  	normalizedModel := modelName
  	if decisions {
  		providers, errMsg = h.decisionsModelProviders(modelName, execOptions.ForcedProvider)
--	} else {
++		providers, errMsg = uinafAllowedProvidersOnSuccess(ctx, normalizedModel, providers, errMsg)
+ 	} else {
 -		providers, normalizedModel, errMsg = h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
++		providers, normalizedModel, errMsg = h.uinafProtocolProviders(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
  		if errMsg == nil {
 -			providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
--			explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
--			providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
-+			providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
+ 			explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
+ 			providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
++			providers, errMsg = uinafAllowedProvidersOnSuccess(ctx, normalizedModel, providers, errMsg)
  		}
-+	} else {
-+		providers, normalizedModel, errMsg = h.uinafExecutionProviders(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
  	}
  	if errMsg != nil {
- 		return nil, nil, errMsg
-@@ -175,11 +173,10 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
+@@ -175,11 +176,10 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
  	if routeDecision.ExecutorPluginID != "" {
  		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
  	}
@@ -94,7 +87,7 @@ index ab58eab1797b4d19e7e1f8af75aeb6ab0734f823..335374795f0d20324d51b44cd52b29d8
  	if execOptions.Path != "" {
  		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path
 diff --git a/sdk/api/handlers/handlers_stream.go b/sdk/api/handlers/handlers_stream.go
-index 8e530d5bc0a2d752d6bc99c9496e62dde8b3d48a..b2fbca5e3e1ef108efd8b85e4b3d4d7d832f08a3 100644
+index 8e530d5bc0a2d752d6bc99c9496e62dde8b3d48a..fbc82eb2c545028fda6d28e115a1372c34ed98ec 100644
 --- a/sdk/api/handlers/handlers_stream.go
 +++ b/sdk/api/handlers/handlers_stream.go
 @@ -8,7 +8,6 @@ import (
@@ -118,77 +111,52 @@ index 8e530d5bc0a2d752d6bc99c9496e62dde8b3d48a..b2fbca5e3e1ef108efd8b85e4b3d4d7d
  	reqMeta := requestExecutionMetadata(ctx)
  	delete(reqMeta, coreexecutor.PinnedAuthMetadataKey)
  	delete(reqMeta, coreexecutor.ExcludedAuthIDsMetadataKey)
-@@ -526,16 +524,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+@@ -526,16 +524,13 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
  	if routeDecision.ExecutorPluginID != "" {
  		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
  	}
 -	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
--	if errMsg != nil {
--		errChan := make(chan *interfaces.ErrorMessage, 1)
--		errChan <- errMsg
--		close(errChan)
--		return nil, nil, errChan
--	}
--	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
--	explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
--	providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
 +	providers, normalizedModel, errMsg := h.uinafExecutionProviders(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
  	if errMsg != nil {
  		errChan := make(chan *interfaces.ErrorMessage, 1)
  		errChan <- errMsg
+ 		close(errChan)
+ 		return nil, nil, errChan
+ 	}
+-	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
+-	explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
+-	providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
+ 	if errMsg != nil {
+ 		errChan := make(chan *interfaces.ErrorMessage, 1)
+ 		errChan <- errMsg
 diff --git a/sdk/api/handlers/openai/codex_client_models.go b/sdk/api/handlers/openai/codex_client_models.go
-index 2b2e21859e353d6c9e12738843fd8f5c7aa91e1d..c18885aa872e348c2561ca344567496536527e15 100644
+index 2b2e21859e353d6c9e12738843fd8f5c7aa91e1d..09461fad543ab7c7fd6433b95e1dcf141010c457 100644
 --- a/sdk/api/handlers/openai/codex_client_models.go
 +++ b/sdk/api/handlers/openai/codex_client_models.go
-@@ -26,7 +26,32 @@ func (h *OpenAIAPIHandler) codexClientModelsResponse(clientVersion ...string) ma
+@@ -26,7 +26,8 @@ func (h *OpenAIAPIHandler) codexClientModelsResponse(clientVersion ...string) ma
  		toolSearchCapabilityForModel = h.SupportsNativeToolSearchModel
  	}
  	modelRegistry := registry.GetGlobalRegistry()
 -	return codexmodels.BuildResponseForClientWithToolCapabilities(h.Models(), modelRegistry.GetModelProviders, modelRegistry.GetResponsesWebSearchCapability, applyPatchCapabilityForModel, toolSearchCapabilityForModel, optimizeMultiAgentV2, version)
 +	models := h.Models()
-+	response := codexmodels.BuildResponseForClientWithToolCapabilities(models, modelRegistry.GetModelProviders, modelRegistry.GetResponsesWebSearchCapability, applyPatchCapabilityForModel, toolSearchCapabilityForModel, optimizeMultiAgentV2, version)
-+	return uinafScopeCodexPicker(response, models)
-+}
-+
-+// uinafScopeCodexPicker drops picker entries owned by other coding-agent
-+// vendors. Hidden entries are image and video tools and stay.
-+func uinafScopeCodexPicker(response map[string]any, models []map[string]any) map[string]any {
-+	owners := make(map[string]string, len(models))
-+	for _, model := range models {
-+		id, _ := model["id"].(string)
-+		owners[id], _ = model["owned_by"].(string)
-+	}
-+	entries, ok := response["models"].([]map[string]any)
-+	if !ok {
-+		return response
-+	}
-+	kept := make([]map[string]any, 0, len(entries))
-+	for _, entry := range entries {
-+		slug, _ := entry["slug"].(string)
-+		if visibility, _ := entry["visibility"].(string); visibility == "hide" || registry.UinafVisibleTo("openai", owners[slug]) {
-+			kept = append(kept, entry)
-+		}
-+	}
-+	response["models"] = kept
-+	return response
++	return uinafScopeCodexPicker(codexmodels.BuildResponseForClientWithToolCapabilities(models, modelRegistry.GetModelProviders, modelRegistry.GetResponsesWebSearchCapability, applyPatchCapabilityForModel, toolSearchCapabilityForModel, optimizeMultiAgentV2, version), models)
  }
  
  // CodexClientModelsResponse builds a Codex client model response.
 diff --git a/sdk/api/handlers/openai/openai_handlers.go b/sdk/api/handlers/openai/openai_handlers.go
-index 98c6719a2b510b388c968a9306bcbea4326b0629..0e0b61ff3894f2584be54fa1db4971951e72c8ba 100644
+index 98c6719a2b510b388c968a9306bcbea4326b0629..2700c7a168d004bf653987858cf3809e1dfbb9cc 100644
 --- a/sdk/api/handlers/openai/openai_handlers.go
 +++ b/sdk/api/handlers/openai/openai_handlers.go
-@@ -66,6 +66,9 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
+@@ -65,7 +65,7 @@ func (h *OpenAIAPIHandler) Models() []map[string]any {
+ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
  	if _, ok := c.Request.URL.Query()["client_version"]; ok {
  		clientVersion := c.Query("client_version")
- 		catalog := h.codexClientModelsResponse(clientVersion)
-+		if entries, ok := catalog["models"].([]map[string]any); ok {
-+			catalog["models"] = handlers.UinafFilterModels(c, entries, "slug")
-+		}
+-		catalog := h.codexClientModelsResponse(clientVersion)
++		catalog := uinafFilteredClientModels(c, h.codexClientModelsResponse(clientVersion))
  		h.ApplyDecisionsModelCapabilities(c, catalog, nil)
  		body, errMarshal := codexmodels.MarshalCompact(catalog)
  		if errMarshal != nil {
-@@ -82,7 +85,7 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
+@@ -82,7 +82,7 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
  	}
  
  	// Get all available models

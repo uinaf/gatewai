@@ -67,7 +67,12 @@ tree update-ref $done HEAD
 
 # Go picks the higher version of each dependency: upstream's, or ours from deps/go.mod.
 rm -f go.work.sum
-printf 'go %s\n\nuse (\n\t./deps\n\t./tree\n)\n' "$(cat .go-version)" > go.work
+{
+  printf 'go %s\n\nuse (\n\t./deps\n\t./tree\n' "$(cat .go-version)"
+  # Some tests build a plugin that is a module of its own.
+  find tree/internal tree/sdk -name go.mod | sed -E 's|^(.*)/go.mod$|\t./\1|' | sort
+  echo ')'
+} > go.work
 # Upstream's tests expect upstream's models. A release build embeds ours with -overlay.
 separator='{"Replace":{'
 for file in catalog/models/*.json; do

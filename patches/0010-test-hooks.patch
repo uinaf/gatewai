@@ -6,40 +6,19 @@ Subject: [PATCH] test-hooks
 Let tests control replay and registration order. The server behaves the same. Upstream's shared hooks made these tests race.
 
 diff --git a/sdk/api/handlers/openai/openai_responses_websocket.go b/sdk/api/handlers/openai/openai_responses_websocket.go
-index 4f8e6bbbb0459378717e96e9fa8345548e192649..e7143e127181a90bcf531435332a76fee47ee12d 100644
+index ed22a5cfdff7143a86772d2707505607b8232e17..b2ab2605593c1d2a105428a9d13a1fcf1470c580 100644
 --- a/sdk/api/handlers/openai/openai_responses_websocket.go
 +++ b/sdk/api/handlers/openai/openai_responses_websocket.go
-@@ -54,13 +54,11 @@ var responsesWebsocketCompressionEnabled atomic.Bool
- // after terminal close ownership is claimed and before writing terminal frames.
- var responsesWebsocketBeforeTerminalWriteHook atomic.Pointer[func()]
- 
--// responsesWebsocketBeforeReplayCloseHook and
--// responsesWebsocketAfterDisconnectSubscriberHook are test-only hooks for
--// deterministically exercising disconnect-vs-replay close ordering.
--var (
--	responsesWebsocketBeforeReplayCloseHook         atomic.Pointer[func()]
--	responsesWebsocketAfterDisconnectSubscriberHook atomic.Pointer[func()]
--)
-+// Tests coordinate replay and disconnect on a single upgraded connection.
-+type responsesWebsocketReplayHooks struct {
-+	beforeReplayClose         func()
-+	afterDisconnectSubscriber func()
-+}
- 
- func init() {
- 	responsesWebsocketCompressionEnabled.Store(true)
-@@ -595,6 +593,10 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
+@@ -588,7 +588,7 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
+ // It accepts `response.create` and `response.append` requests and streams
  // response events back as JSON websocket text messages. `response.interrupt`
  // is forwarded to the current Codex upstream socket without starting a new turn.
- func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
-+	h.responsesWebsocket(c, responsesWebsocketReplayHooks{})
-+}
-+
+-func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 +func (h *OpenAIResponsesAPIHandler) responsesWebsocket(c *gin.Context, hooks responsesWebsocketReplayHooks) {
  	upgrader := responsesWebsocketUpgrader
  	upgrader.EnableCompression = responsesWebsocketCompressionEnabled.Load()
  	conn, err := upgrader.Upgrade(c.Writer, c.Request, websocketUpgradeHeaders(c.Request))
-@@ -731,11 +733,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
+@@ -723,11 +723,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
  						case <-stopCh:
  							return
  						case disconnectErr := <-disconnectCh:
@@ -48,23 +27,21 @@ index 4f8e6bbbb0459378717e96e9fa8345548e192649..e7143e127181a90bcf531435332a76fe
 -									(*hook)()
 -								}
 -							}()
-+							if hooks.afterDisconnectSubscriber != nil {
-+								defer hooks.afterDisconnectSubscriber()
-+							}
++							defer hooks.afterDisconnectSubscriberRun()
  							if providerName == "codex" && codexDuplexStream.Load() {
  								// Only the selected credential's duplex stream owns closure:
  								// drain its acknowledgements and pending events in order.
-@@ -1628,8 +1628,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
+@@ -1595,9 +1591,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
  				if replayedPinnedAuthFailure {
  					replayErr := responsesWebsocketHTTPReplayRequiredError()
  					wsTerminateErr = replayErr
 -					if hook := responsesWebsocketBeforeReplayCloseHook.Load(); hook != nil && *hook != nil {
 -						(*hook)()
-+					if hooks.beforeReplayClose != nil {
-+						hooks.beforeReplayClose()
- 					}
+-					}
++					hooks.beforeReplayCloseRun()
  					matched, errClose := writer.closeForUpstreamError(replayErr)
  					if !matched {
+ 						_ = conn.Close()
 diff --git a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go b/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
 index 80a4592dda23397cc0eaf961d9301934da573803..877370fcaf7766055edb5bce43e3e643333a7cc9 100644
 --- a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
@@ -380,7 +357,7 @@ index 8c91a071b2235452fc869d778ce3658eb48e7e76..2e0cd4d09dc9ca9866c45313b1e236ff
  			category: modelRegistrationCategory(authForRegistration),
  			run: func(compatCache *openAICompatibilityRegistrationCache) {
 diff --git a/sdk/cliproxy/service_plugins.go b/sdk/cliproxy/service_plugins.go
-index e82c678abee721bc9571e0762e5957a30f215e39..0e4666d7bc963f8df5df9592e41018a47c68c5cd 100644
+index e82c678abee721bc9571e0762e5957a30f215e39..4ce8588bf907fe8db885a41c9ddb55c0b2a67227 100644
 --- a/sdk/cliproxy/service_plugins.go
 +++ b/sdk/cliproxy/service_plugins.go
 @@ -29,6 +29,7 @@ const (
@@ -391,20 +368,16 @@ index e82c678abee721bc9571e0762e5957a30f215e39..0e4666d7bc963f8df5df9592e41018a4
  	phase    int
  	category string
  	run      func(*openAICompatibilityRegistrationCache)
-@@ -51,10 +52,8 @@ var registerPluginExecutors = func(host *pluginhost.Host, manager *coreauth.Mana
- 
- var supportPluginHeaderValue = pluginhost.SupportPluginHeaderValue
- 
--// modelRegistrationTaskHook, if set, runs after auth-update commits and before
--// model registration workers start. Tests use it to prove registration no longer
--// holds authUpdateMu.
+@@ -54,7 +55,7 @@ var supportPluginHeaderValue = pluginhost.SupportPluginHeaderValue
+ // modelRegistrationTaskHook, if set, runs after auth-update commits and before
+ // model registration workers start. Tests use it to prove registration no longer
+ // holds authUpdateMu.
 -var modelRegistrationTaskHook func()
-+// modelRegistrationTaskHook runs in the worker before each registration.
 +var modelRegistrationTaskHook func(authID string)
  
  // modelRegistrationTaskPostRunHook, if set, runs synchronously inside model registration
  // tasks after completeModelRegistrationForAuthWithCache completes. Tests use it to inject
-@@ -194,6 +193,7 @@ func (s *Service) registerModelsForAuthBatch(ctx context.Context, auths []*corea
+@@ -194,6 +195,7 @@ func (s *Service) registerModelsForAuthBatch(ctx context.Context, auths []*corea
  		}
  		authForRegistration := auth.Clone()
  		tasks = append(tasks, modelRegistrationTask{
@@ -412,7 +385,7 @@ index e82c678abee721bc9571e0762e5957a30f215e39..0e4666d7bc963f8df5df9592e41018a4
  			phase:    modelRegistrationPhase(authForRegistration),
  			category: modelRegistrationCategory(authForRegistration),
  			run: func(compatCache *openAICompatibilityRegistrationCache) {
-@@ -296,7 +296,7 @@ func (s *Service) runModelRegistrationTaskPhase(ctx context.Context, tasks []mod
+@@ -296,7 +298,7 @@ func (s *Service) runModelRegistrationTaskPhase(ctx context.Context, tasks []mod
  						default:
  						}
  						if modelRegistrationTaskHook != nil {
@@ -421,7 +394,7 @@ index e82c678abee721bc9571e0762e5957a30f215e39..0e4666d7bc963f8df5df9592e41018a4
  						}
  						task.run(compatCache)
  					}(task)
-@@ -403,6 +403,7 @@ func (s *Service) registerModelRefreshCallback() {
+@@ -403,6 +405,7 @@ func (s *Service) registerModelRefreshCallback() {
  			}
  			authForRefresh := auth
  			tasks = append(tasks, modelRegistrationTask{

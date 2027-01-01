@@ -6,67 +6,37 @@ Subject: [PATCH] aistudio-failures
 Count AI Studio failures when the client disconnects. A client that left on the error event hid the failure.
 
 diff --git a/internal/runtime/executor/aistudio_executor.go b/internal/runtime/executor/aistudio_executor.go
-index 4ec249e2f518613c9be89b8d3c24cf0097bc3c54..030ba2a0793fafe6cb1975b2af5e8869cc77fc01 100644
+index 4ec249e2f518613c9be89b8d3c24cf0097bc3c54..999fdde93b211ede093ac86ca6be339ee6677d33 100644
 --- a/internal/runtime/executor/aistudio_executor.go
 +++ b/internal/runtime/executor/aistudio_executor.go
-@@ -32,6 +32,13 @@ type AIStudioExecutor struct {
- 	cfg      *config.Config
- }
- 
-+// The Claude translator produced an error event. Keep its terminal cause
-+// distinguishable from other zero-output 502s even if the client disconnects.
-+type aiStudioMalformedFunctionCall struct{ statusErr }
-+
-+func (e aiStudioMalformedFunctionCall) Unwrap() error                       { return e.statusErr }
-+func (aiStudioMalformedFunctionCall) IsAIStudioMalformedFunctionCall() bool { return true }
-+
- // NewAIStudioExecutor creates a new AI Studio executor instance.
- //
- // Parameters:
-@@ -452,19 +459,31 @@ func (e *AIStudioExecutor) consumeStream(
+@@ -452,7 +452,7 @@ func (e *AIStudioExecutor) consumeStream(
  		metadataLogged := false
  		zeroOutputGuard := helps.NewGeminiZeroOutputStreamGuard(false, responseFormat)
  		failZeroOutput := func(finishReason string) bool {
 -			streamErr = newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
-+			// Preserve the marked error captured from the translated event.
-+			if _, marked := streamErr.(aiStudioMalformedFunctionCall); !marked {
-+				streamErr = newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
-+			}
++			streamErr = uinafZeroOutputStatusErr(streamErr, responseFormat, finishReason)
  			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
  			_ = helps.StopTranslatedClaudeStream(ctx, &streamErr, reporter, &streamUsage, out)
  			return false
- 		}
- 		translateCtx := context.WithValue(ctx, "alt", opts.Alt)
-+		captureClaudeError := func(frame []byte, lines [][]byte) {
-+			helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
-+				// Grounding chunks count as visible to the zero-output guard,
-+				// but Claude can still emit an error for a textless candidate.
-+				reason := ojson.GetBytesNoCopy(helps.JSONPayload(frame), "candidates.0.finishReason").String()
-+				if strings.EqualFold(strings.TrimSpace(reason), "MALFORMED_FUNCTION_CALL") {
-+					return aiStudioMalformedFunctionCall{newGeminiZeroOutputStatusErr(msg)}
-+				}
-+				return newGeminiTranslatedClaudeErrorStatusErr(msg)
-+			})
-+		}
- 		emitRelayFrame := func(frame []byte) bool {
+@@ -462,9 +462,7 @@ func (e *AIStudioExecutor) consumeStream(
  			filtered := helps.FilterSSEUsageMetadata(frame)
  			lines := helps.TranslateStreamWithClaudeInputTokens(translateCtx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, filtered, &param, claudeInputTokens)
  			helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
 -			helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
 -				return newGeminiTranslatedClaudeErrorStatusErr(msg)
 -			})
-+			captureClaudeError(frame, lines)
++			uinafCaptureClaudeError(responseFormat, frame, lines, &streamErr)
  			if replayAccumulator != nil && replayAccumulator.terminal && !replayCommitted && antigravityStreamChunksHaveTerminalCommitEvent(lines) {
  				commitReplay()
  			}
-@@ -696,9 +715,7 @@ func (e *AIStudioExecutor) consumeStream(
+@@ -696,9 +694,7 @@ func (e *AIStudioExecutor) consumeStream(
  				}
  				lines := helps.TranslateStreamWithClaudeInputTokens(translateCtx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, event.Payload, &param, claudeInputTokens)
  				helps.RecordApplyPatchStreamFailure(ctx, param, reporter, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
 -				helps.CaptureTranslatedClaudeStreamError(responseFormat, lines, &streamErr, func(msg string) error {
 -					return newGeminiTranslatedClaudeErrorStatusErr(msg)
 -				})
-+				captureClaudeError(event.Payload, lines)
++				uinafCaptureClaudeError(responseFormat, event.Payload, lines, &streamErr)
  				commitReplay()
  				for i := range lines {
  					chunk := cliproxyexecutor.StreamChunk{
@@ -268,38 +238,10 @@ index 68b72aeb5bc76ba3d5e65b32bc2ede44e9cdf81e..675cf7514e2b66a428003eae12b86e00
  				t.Fatal(errClient)
  			}
 diff --git a/sdk/cliproxy/auth/conductor_stream.go b/sdk/cliproxy/auth/conductor_stream.go
-index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..1dc290709f703a20b83448fa4cd124417d192757 100644
+index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..f0a3cacec4b944b5b6d733d0a1ca2d2bbded9735 100644
 --- a/sdk/cliproxy/auth/conductor_stream.go
 +++ b/sdk/cliproxy/auth/conductor_stream.go
-@@ -297,6 +297,19 @@ func shouldRecordCanceledStreamError(provider string, err error, pairedTerminalE
- 	return pairedTerminalError && shouldRecordCanceledPairedTerminalError(err)
- }
- 
-+// isMarkedAIStudioMalformedCall reports a marked AI Studio malformed function
-+// call. If the client cancels before the paired error event is delivered, the
-+// structured 502 arrives without PairedTerminalError and only the marker
-+// identifies it.
-+func isMarkedAIStudioMalformedCall(provider string, err error) bool {
-+	if provider != "aistudio" || err == nil ||
-+		statusCodeFromError(err) != http.StatusBadGateway || errorCodeFromError(err) != ErrorCodeTransientTransport {
-+		return false
-+	}
-+	var marker interface{ IsAIStudioMalformedFunctionCall() bool }
-+	return errors.As(err, &marker) && marker.IsAIStudioMalformedFunctionCall()
-+}
-+
- // recordCanceledUpstreamCooldown keeps an upstream-confirmed cooldown or
- // terminal credential error (RetryAfter, 403 TOS_VIOLATION, or 401/400
- // invalid_grant) when the request context was canceled while the executor was
-@@ -337,6 +350,7 @@ func (m *Manager) recordCanceledUpstreamFailureWithStateOnly(ctx context.Context
- // When pairedTerminalError is true (or a drained chunk carries PairedTerminalError),
- // a paired non-cancellation StreamChunk.Err is also preserved so post-error
- // client cancellation cannot drop failure accounting.
-+// Once the stream has started, a marked AI Studio malformed call counts as paired.
- // It returns true when an already-buffered error was recorded synchronously.
- func (m *Manager) drainCanceledStreamChunks(
- 	ctx context.Context,
-@@ -349,6 +363,7 @@ func (m *Manager) drainCanceledStreamChunks(
+@@ -349,6 +349,7 @@ func (m *Manager) drainCanceledStreamChunks(
  	ch <-chan cliproxyexecutor.StreamChunk,
  	outcomeState *atomic.Int32,
  	pairedTerminalError bool,
@@ -307,7 +249,7 @@ index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..1dc290709f703a20b83448fa4cd12441
  ) bool {
  	if ch == nil {
  		return false
-@@ -358,6 +373,7 @@ func (m *Manager) drainCanceledStreamChunks(
+@@ -358,6 +359,7 @@ func (m *Manager) drainCanceledStreamChunks(
  		return false
  	}
  	tryRecord := func(err error, allowPaired bool) bool {
@@ -315,7 +257,7 @@ index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..1dc290709f703a20b83448fa4cd12441
  		if err == nil || !shouldRecordCanceledStreamError(provider, err, allowPaired) {
  			return false
  		}
-@@ -497,7 +513,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
+@@ -497,7 +499,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
  		emit := func(chunk cliproxyexecutor.StreamChunk) bool {
  			if chunk.Err != nil && !failed {
  				if ctxErr := ctx.Err(); ctxErr != nil {
@@ -324,7 +266,7 @@ index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..1dc290709f703a20b83448fa4cd12441
  						if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
  							m.recordCanceledUpstreamFailureWithStateOnly(ctx, currentAuth(), provider, resultModel, routeModel, opts, chunk.Err, ephemeralResult, executionSeq, false)
  						}
-@@ -615,7 +631,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
+@@ -615,7 +617,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
  				discardStreamChunks(remaining)
  				return
  			}
@@ -333,7 +275,7 @@ index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..1dc290709f703a20b83448fa4cd12441
  				failed = true
  			}
  		}
-@@ -629,7 +645,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
+@@ -629,7 +631,7 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
  						if rem.PairedTerminalError {
  							sawPairedTerminalError = true
  						}
@@ -342,7 +284,7 @@ index 88256c113a3f036f99a92f9945f59f6dadc8f3c8..1dc290709f703a20b83448fa4cd12441
  							if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
  								m.recordCanceledUpstreamFailureWithStateOnly(ctx, currentAuth(), provider, resultModel, routeModel, opts, rem.Err, ephemeralResult, executionSeq, false)
  							}
-@@ -1204,7 +1220,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
+@@ -1204,7 +1206,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context,
  			}
  			if res != nil && res.Chunks != nil {
  				drainCtx := m.withCodexClientRequest(execCtx, isOpenAIImageExecutionOptions(execOpts), false, execOpts.Headers)

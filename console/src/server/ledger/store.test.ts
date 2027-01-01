@@ -29,10 +29,7 @@ const provide = <A, E, R>(layer: Layer.Layer<A, E, R>, path: string) =>
 		Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ GATEWAI_DB_PATH: path }))),
 	);
 const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
-	effect.pipe(
-		Effect.provide(provide(Database, join(tempDir("gatewai-ledger-"), "l.sqlite"))),
-		Effect.runPromise,
-	);
+	effect.pipe(Effect.provide(provide(Database, ":memory:")), Effect.runPromise);
 
 const records = usageQueue.map((record) => Schema.decodeUnknownSync(UsageRecord)(record));
 const at = "2026-09-16T15:10:00.000Z";

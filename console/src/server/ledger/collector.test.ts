@@ -49,7 +49,7 @@ const layer = (queue: Array<typeof records>, reads: Array<ReadonlyArray<UsageRea
 		Layer.provide(
 			ConfigProvider.layer(
 				ConfigProvider.fromUnknown({
-					GATEWAI_DB_PATH: join(tempDir("gatewai-collector-"), "c.sqlite"),
+					GATEWAI_DB_PATH: ":memory:",
 				}),
 			),
 		),

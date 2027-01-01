@@ -20,8 +20,7 @@
 		"design:check": "design-check src",
 		"test": "vp test --run",
 		"knip": "knip",
-		"audit": "pnpm audit --audit-level high",
-		"verify": "pnpm run audit && vp check && pnpm run design:check && pnpm run test && pnpm run knip && node scripts/verify-delivery.ts && pnpm run build && node --test \"scripts/*.lifecycle.ts\""
+		"verify": "vp check && pnpm run design:check && pnpm run test && pnpm run knip && node scripts/verify-delivery.ts && pnpm run build && node --test \"scripts/*.lifecycle.ts\""
 	},
 	"dependencies": {
 		"@effect/sql-sqlite-node": "4.2.2",

@@ -18,7 +18,7 @@ func TestPostOAuthCallbackCreatesMissingAuthDir(t *testing.T) {
 	authDir := filepath.Join(t.TempDir(), "missing-auth")
 	state := "test-antigravity-state"
 	RegisterOAuthSession(state, "antigravity")
-	defer CompleteOAuthSession(state)
+	defer deleteOAuthSessionForTest(state)
 
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, nil)
 	router := gin.New()
@@ -56,7 +56,7 @@ func TestGetOAuthCallbackWritesPluginProviderCallback(t *testing.T) {
 	if errRegister := RegisterPluginOAuthSession(state, "gemini-cli", nil); errRegister != nil {
 		t.Fatalf("register plugin oauth session: %v", errRegister)
 	}
-	defer CompleteOAuthSession(state)
+	defer deleteOAuthSessionForTest(state)
 
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, nil)
 	router := gin.New()
@@ -92,7 +92,7 @@ func TestGetOAuthCallbackDoesNotAliasPluginProvider(t *testing.T) {
 	if errRegister := RegisterPluginOAuthSession(state, "openai", nil); errRegister != nil {
 		t.Fatalf("register plugin oauth session: %v", errRegister)
 	}
-	defer CompleteOAuthSession(state)
+	defer deleteOAuthSessionForTest(state)
 
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, nil)
 	router := gin.New()
@@ -124,7 +124,7 @@ func TestWriteOAuthCallbackFileForPendingSessionCreatesMissingAuthDirForCallback
 			authDir := filepath.Join(t.TempDir(), "missing-auth")
 			state := provider + "-state"
 			RegisterOAuthSession(state, provider)
-			defer CompleteOAuthSession(state)
+			defer deleteOAuthSessionForTest(state)
 
 			path, errWrite := WriteOAuthCallbackFileForPendingSession(authDir, provider, state, "code-"+provider, "")
 			if errWrite != nil {

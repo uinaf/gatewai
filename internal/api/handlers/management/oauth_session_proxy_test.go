@@ -759,7 +759,7 @@ func TestStartOAuthV8AntigravityAndPluginSessionProxyAndRestartPersistence(t *te
 	if pluginRec.Code != http.StatusOK {
 		t.Fatalf("plugin start status = %d, body = %s", pluginRec.Code, pluginRec.Body.String())
 	}
-	t.Cleanup(func() { CancelOAuthSession("plugin-proxy-state-1") })
+	t.Cleanup(func() { deleteOAuthSessionForTest("plugin-proxy-state-1") })
 	if pluginStatus := performOAuthStatusRequest(t, router, "plugin-proxy-state-1"); pluginStatus.Status != "ok" {
 		t.Fatalf("plugin poll status = %#v, want ok", pluginStatus)
 	}
@@ -978,7 +978,7 @@ func TestStartOAuthV8PluginPollCancelRaceDoesNotDropProxyOrSaveCancelledSession(
 	if rec.Code != http.StatusOK {
 		t.Fatalf("start status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	t.Cleanup(func() { CancelOAuthSession(raceState) })
+	t.Cleanup(func() { deleteOAuthSessionForTest(raceState) })
 
 	pollStatus := performOAuthStatusRequest(t, router, raceState)
 	if pollStatus.Status != "error" {
@@ -1035,7 +1035,7 @@ func TestStartOAuthV8PluginPollCancelRaceDoesNotDropProxyOrSaveCancelledSession(
 	if commitRec.Code != http.StatusOK {
 		t.Fatalf("commit start status = %d, body = %s", commitRec.Code, commitRec.Body.String())
 	}
-	t.Cleanup(func() { CancelOAuthSession(commitState) })
+	t.Cleanup(func() { deleteOAuthSessionForTest(commitState) })
 
 	commitPoll := performOAuthStatusRequest(t, router, commitState)
 	if commitPoll.Status != "ok" {
@@ -1098,7 +1098,7 @@ func TestStartOAuthV8PluginPollCancelRaceDoesNotDropProxyOrSaveCancelledSession(
 	if interleaveRec.Code != http.StatusOK {
 		t.Fatalf("interleave start status = %d, body = %s", interleaveRec.Code, interleaveRec.Body.String())
 	}
-	t.Cleanup(func() { CancelOAuthSession(interleaveState) })
+	t.Cleanup(func() { deleteOAuthSessionForTest(interleaveState) })
 
 	h.postAuthHook = func(_ context.Context, _ *coreauth.Auth) error {
 		close(releasePoll2)
@@ -1299,7 +1299,7 @@ func TestStartOAuthV8WithoutProxyPreservesDefaultBehaviorAndPersistedProxyRefres
 	if refreshStartRec.Code != http.StatusOK {
 		t.Fatalf("refresh-sso start status = %d, body = %s", refreshStartRec.Code, refreshStartRec.Body.String())
 	}
-	t.Cleanup(func() { CancelOAuthSession("refresh-sso-state") })
+	t.Cleanup(func() { deleteOAuthSessionForTest("refresh-sso-state") })
 	if pollStatus := performOAuthStatusRequest(t, router, "refresh-sso-state"); pollStatus.Status != "ok" {
 		t.Fatalf("refresh-sso poll status = %#v, want ok", pollStatus)
 	}

@@ -128,7 +128,7 @@ func TestAuthFilesOAuthProvider_LoginLifecycle(t *testing.T) {
 			t.Run(tc.portal+"/"+responseKind, func(t *testing.T) {
 				authDir := t.TempDir()
 				state := "state-oauth-provider-" + tc.portal + "-" + responseKind
-				t.Cleanup(func() { CancelOAuthSession(state) })
+				t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 				provider := &testAuthProvider{
 					identifier: tc.identifiers[0], identifiers: tc.identifiers,
 					startLogin: func(_ context.Context, req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {

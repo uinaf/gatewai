@@ -317,7 +317,7 @@ func TestServePluginAuthURLPassesQueryParamsAsMetadata(t *testing.T) {
 			callCount++
 			capturedReq = req
 			state := fmt.Sprintf("state-1234567890-%d", callCount)
-			t.Cleanup(func() { CancelOAuthSession(state) })
+			t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 			return pluginapi.AuthLoginStartResponse{
 				Provider:  req.Provider,
 				URL:       "https://login.example.com",
@@ -394,7 +394,7 @@ func TestV8PluginOAuthUsesIndependentCallback(t *testing.T) {
 				captured = req
 				callCount++
 				state := fmt.Sprintf("state-v8-1234567890-%d", callCount)
-				t.Cleanup(func() { CancelOAuthSession(state) })
+				t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 				return pluginapi.AuthLoginStartResponse{Provider: req.Provider, URL: "https://login.example.com", State: state, ExpiresAt: time.Now().Add(time.Hour)}, nil
 			},
 		}},
@@ -449,7 +449,7 @@ func TestV8PluginMultiPortalOAuthListLoginPollAndRelogin(t *testing.T) {
 				startLogin: func(_ context.Context, req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
 					callCount++
 					state := fmt.Sprintf("state-zcode-%s-%d", req.Provider, callCount)
-					t.Cleanup(func() { CancelOAuthSession(state) })
+					t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 					loginURL := "https://chat.z.ai/api/oauth/authorize"
 					if req.Provider == "zcode-bigmodel" {
 						loginURL = "https://bigmodel.cn/login?appId=zcode"
@@ -564,7 +564,7 @@ func TestV8PluginMultiPortalOAuthListLoginPollAndRelogin(t *testing.T) {
 				startLogin: func(_ context.Context, req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
 					callCount++
 					state := fmt.Sprintf("state-zcode-cold-%s-%d", req.Provider, callCount)
-					t.Cleanup(func() { CancelOAuthSession(state) })
+					t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 					return pluginapi.AuthLoginStartResponse{
 						Provider:  req.Provider,
 						URL:       "https://portal.example/" + req.Provider,
@@ -705,7 +705,7 @@ func TestV8PluginReloginPreservesSubdirTargetAndRollsBackOverwriteSafely(t *test
 				startLogin: func(_ context.Context, req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
 					callCount++
 					state := fmt.Sprintf("state-subdir-%d", callCount)
-					t.Cleanup(func() { CancelOAuthSession(state) })
+					t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 					return pluginapi.AuthLoginStartResponse{
 						Provider:  req.Provider,
 						URL:       "https://portal.example/" + req.Provider,
@@ -1139,7 +1139,7 @@ func TestPluginOAuthLoginWithEmptyFileNamePersistsJSONAuthFile(t *testing.T) {
 				identifier: "xiaoyiwork",
 				startLogin: func(_ context.Context, req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
 					state := "state-xiaoyiwork-empty-filename"
-					t.Cleanup(func() { CancelOAuthSession(state) })
+					t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 					return pluginapi.AuthLoginStartResponse{
 						Provider:  req.Provider,
 						URL:       "https://xiaoyiwork.example/login",
@@ -1260,7 +1260,7 @@ func TestPluginOAuthLoginReusesPluginWrittenCanonicalFileAndCleansLegacyExtensio
 				identifier: "xiaoyiwork",
 				startLogin: func(_ context.Context, req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
 					state := "state-xiaoyiwork-canonical-reuse"
-					t.Cleanup(func() { CancelOAuthSession(state) })
+					t.Cleanup(func() { deleteOAuthSessionForTest(state) })
 					return pluginapi.AuthLoginStartResponse{
 						Provider:  req.Provider,
 						URL:       "https://xiaoyiwork.example/login",

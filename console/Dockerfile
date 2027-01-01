@@ -2,8 +2,7 @@
 
 # The build stage runs natively on the builder; only the runtime stage is per-platform.
 # That holds while dist is pure JS, so the build fails on any native addon.
-ARG NODE_VERSION
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
+FROM --platform=$BUILDPLATFORM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
@@ -12,7 +11,7 @@ COPY . .
 RUN pnpm run build && mkdir /data
 RUN if find dist -name '*.node' | grep .; then echo "native addon in dist" >&2; exit 1; fi
 
-FROM node:${NODE_VERSION}-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 WORKDIR /app
 COPY --from=build --chown=1000:1000 /app/package.json ./package.json
 COPY --from=build --chown=1000:1000 /app/dist ./dist

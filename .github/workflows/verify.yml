@@ -56,6 +56,6 @@ jobs:
       - name: Smoke test the console image
         working-directory: console
         run: |
-          test "$(grep -Fc "node:\${NODE_VERSION}-bookworm-slim" Dockerfile)" -eq 2
-          docker build --build-arg NODE_VERSION="$(cat .node-version)" --tag gatewai-console:ci .
+          test "$(sed -nE 's/^FROM .*node:([0-9.]+)-.*/\1/p' Dockerfile | sort -u)" = "$(cat .node-version)"
+          docker build --tag gatewai-console:ci .
           pnpm run smoke gatewai-console:ci

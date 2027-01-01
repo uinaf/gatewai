@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CACHE_MODE: empty
+  CACHE_MODE: warm
   GOFLAGS: -vet=off -benchtime=50ms
 
 defaults:

@@ -95,7 +95,7 @@ func TestMiddlewareSetsSupportPluginHeader(t *testing.T) {
 }
 
 func TestAuthenticateManagementKey_ReusesVerifiedSecretWithinOneHourTTL(t *testing.T) {
-	hash, errHash := bcrypt.GenerateFromPassword([]byte("test-secret"), bcrypt.DefaultCost)
+	hash, errHash := bcrypt.GenerateFromPassword([]byte("test-secret"), bcrypt.MinCost)
 	if errHash != nil {
 		t.Fatalf("bcrypt.GenerateFromPassword() error = %v", errHash)
 	}
@@ -408,7 +408,7 @@ func TestManagementAuthCache_BoundsEntries(t *testing.T) {
 
 func TestMiddleware_AuthenticatesRealBcryptHashAndInvalidatesOnConfigV8Update(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	hash1, errHash1 := bcrypt.GenerateFromPassword([]byte("key-one"), bcrypt.DefaultCost)
+	hash1, errHash1 := bcrypt.GenerateFromPassword([]byte("key-one"), bcrypt.MinCost)
 	if errHash1 != nil {
 		t.Fatalf("bcrypt.GenerateFromPassword(1) error = %v", errHash1)
 	}
@@ -465,7 +465,7 @@ func TestMiddleware_AuthenticatesRealBcryptHashAndInvalidatesOnConfigV8Update(t 
 }
 
 func BenchmarkAuthenticateManagementKey_Cached(b *testing.B) {
-	hash, errHash := bcrypt.GenerateFromPassword([]byte("test-secret"), bcrypt.DefaultCost)
+	hash, errHash := bcrypt.GenerateFromPassword([]byte("test-secret"), bcrypt.MinCost)
 	if errHash != nil {
 		b.Fatalf("bcrypt.GenerateFromPassword() error = %v", errHash)
 	}

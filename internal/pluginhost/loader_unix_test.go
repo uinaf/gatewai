@@ -32,20 +32,9 @@ func testHostCallbackID(t *testing.T, client *dynamicLibraryClient) uintptr {
 
 func buildReloadTestPlugin(t *testing.T, version int, outPath string) {
 	t.Helper()
-	goTool, errGo := exec.LookPath("go")
-	if errGo != nil {
-		t.Skipf("go toolchain unavailable: %v", errGo)
-	}
-	sourceDir := filepath.Join("testdata", "loader_unix_reload_plugin")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", outPath, ".")
-	cmd.Dir = sourceDir
-	cflags := "-DPLUGIN_VERSION=1"
-	if version >= 1 {
-		cflags = fmt.Sprintf("-DPLUGIN_VERSION=%d", version)
-	}
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=1", "CGO_CFLAGS="+cflags)
-	if output, errBuild := cmd.CombinedOutput(); errBuild != nil {
-		t.Fatalf("build test plugin (v%d): %v\n%s", version, errBuild, output)
+	data := readReloadTestPluginBytes(t, version)
+	if errWrite := os.WriteFile(outPath, data, 0o755); errWrite != nil {
+		t.Fatalf("write test plugin (v%d): %v", version, errWrite)
 	}
 }
 
@@ -576,6 +565,7 @@ func TestUnixReloadTestPluginConstructorsNotDuplicatedByCgo(t *testing.T) {
 	for _, version := range []int{4, 5, 6, 7} {
 		version := version
 		t.Run(fmt.Sprintf("PLUGIN_VERSION_%d", version), func(t *testing.T) {
+			t.Parallel()
 			objDir := t.TempDir()
 			defineFlag := fmt.Sprintf("-DPLUGIN_VERSION=%d", version)
 			cgoCmd := exec.Command(goTool, "tool", "cgo", "-objdir", objDir, "--", defineFlag, mainPath)

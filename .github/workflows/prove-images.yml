@@ -215,7 +215,7 @@ jobs:
             curl -fsS http://127.0.0.1:8318/healthz | jq -c '{ok,uptimeSeconds,collector:{lastPopAt:.collector.lastPopAt,lagSeconds:.collector.lagSeconds,lastError:.collector.lastError,blocked:.collector.blocked,queue:.collector.queue,rowsWritten:.collector.rowsWritten}}'
           }
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8318/healthz | jq -e 'select(.ok and .collector.lastError == null and .collector.lastPopAt != null and (.collector.lagSeconds | type == "number") and .collector.lagSeconds < .uptimeSeconds) | .collector.lastPopAt' > "$RUNNER_TEMP/pop0"; then
+            if curl -fsS http://127.0.0.1:8318/healthz | jq -er 'select(.ok and .collector.lastError == null and .collector.lastPopAt != null and (.collector.lagSeconds | type == "number") and .collector.lagSeconds < .uptimeSeconds) | .collector.lastPopAt' > "$RUNNER_TEMP/pop0"; then
               break
             fi
             sleep 2

@@ -12,7 +12,7 @@ try {
 		);
 		const run = spawnSync(
 			"npx",
-			["--yes", "--ignore-scripts", "everystate@0.4.13", "-config", cfg, "Delivery.tla"],
+			["--yes", "--ignore-scripts", "everystate", "-config", cfg, "Delivery.tla"],
 			{ cwd: new URL("../tla/", import.meta.url), encoding: "utf8", timeout: 120000 },
 		);
 		if (run.error) throw run.error;

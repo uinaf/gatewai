@@ -1,0 +1,31 @@
+name: Go cache
+
+# Pull requests can only read a Go cache saved on main. setup-go names it after go.mod.
+on:
+  push:
+    branches: [main]
+    paths: [go.mod, .github/workflows/go-cache.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Go reuses a saved test result only for the same flags, so these match verify.yml.
+env:
+  GOFLAGS: -vet=off -ldflags=-w
+
+jobs:
+  fill:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
+      - run: go test ./internal/runtime/executor -run Codex
+      - run: go test ./internal/runtime/executor -skip Codex

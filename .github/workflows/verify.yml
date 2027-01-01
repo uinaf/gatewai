@@ -4,32 +4,42 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+# The console job runs the full go vet. Test binaries link faster without debug data.
+env:
+  GOFLAGS: -vet=off -ldflags=-w
 
 jobs:
+  # A change to a core package rebuilds almost every test. One machine needs five minutes for that.
   go:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The executor package takes as long as all the others together.
+        packages: [executor, others]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - run: bash .github/scripts/test-sync-upstream.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test ./...
-      - run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/gateway" ./cmd/server
+      - parallel:
+          - if: matrix.packages == 'executor'
+            run: go test ./internal/runtime/executor -run Codex
+          - if: matrix.packages == 'executor'
+            run: go test ./internal/runtime/executor -skip Codex
+          - if: matrix.packages == 'others'
+            run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
 
   console:
     runs-on: ubuntu-24.04-arm
@@ -37,7 +47,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
       - name: Read Node version from Dockerfile
         id: node
@@ -49,6 +58,8 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
           package-manager-cache: false
+      - run: bash .github/scripts/test-sync-upstream.sh
+      # The web tests time out when other work shares the machine, even unpacking the Go cache.
       - name: Verify the web UI
         working-directory: console
         run: |
@@ -58,27 +69,20 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # Do not race the Go job for the same cache key.
-          cache: false
-      - run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/gateway" ./cmd/server
-      - name: Verify usage delivery after a lost acknowledgement
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          # Run when a multi-commit push puts the base outside the shallow checkout.
-          if [[ -n "$BASE" ]] && git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null &&
-             git diff --quiet "$BASE" HEAD -- . ':(exclude)*.md' ':(exclude)docs/'; then
-            echo "Skipping usage delivery for documentation-only changes."
-            exit 0
-          fi
-          cd console
-          node scripts/management.integration.ts "$RUNNER_TEMP/gateway"
-      - name: Smoke test the console image
-        working-directory: console
-        run: |
-          docker build --tag gatewai-console:ci .
-          pnpm run smoke gatewai-console:ci
+      - parallel:
+          - run: go vet ./...
+          - name: Verify usage delivery after a lost acknowledgement
+            working-directory: console
+            run: |
+              CGO_ENABLED=0 go build -C .. -trimpath -buildvcs=false -o "$RUNNER_TEMP/gateway" ./cmd/server
+              node scripts/management.integration.ts "$RUNNER_TEMP/gateway"
+          - name: Smoke test the console image
+            working-directory: console
+            run: |
+              docker build --tag gatewai-console:ci .
+              node scripts/smoke.ts gatewai-console:ci
 
+  # The branch rule and the upstream sync both require a job with this name.
   verify:
     needs: [go, console]
     if: always()

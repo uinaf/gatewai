@@ -112,7 +112,7 @@ const clientTemplate = 'gpt-5.5';
 
 // `removed.json` lists retired models by provider. `codex` covers every plan
 // (codex-free, codex-pro, ...) and the client entries.
-export function removeModels(name, catalog, removed) {
+export function removeModels(catalog, removed) {
   const out = structuredClone(catalog);
   const dropped = [];
   for (const [provider, ids] of Object.entries(removed)) {
@@ -121,12 +121,10 @@ export function removeModels(name, catalog, removed) {
       dropped.push(`${provider}/${model[key]}`);
       return false;
     };
-    if (name === 'models.json') {
-      const sections = Object.keys(out).filter((s) => s === provider || s.startsWith(`${provider}-`));
-      if (sections.length === 0) throw new Error(`removed provider ${provider} does not exist upstream`);
-      for (const section of sections) out[section] = out[section].filter(keep('id'));
-    } else if (name === 'codex_client_models.json' && provider === 'codex') {
-      out.models = out.models.filter(keep('slug'));
+    for (const section of Object.keys(out)) {
+      if (section === provider || section.startsWith(`${provider}-`)) out[section] = out[section].filter(keep('id'));
+      // Only the Codex client catalog has a `models` section.
+      if (section === 'models' && provider === 'codex') out.models = out.models.filter(keep('slug'));
     }
   }
   return { merged: out, dropped: [...new Set(dropped)] };
@@ -167,6 +165,7 @@ export async function main(argv) {
   }
   await mkdir(out, { recursive: true });
   const report = { added: [], skipped: [], overridden: [], gone: [] };
+  const dropped = [];
   const removed = await readOptionalJson(join(overlay, '..', 'removed.json'));
   const overrides = await readOptionalJson(join(overlay, 'overrides.json'));
   for (const name of Object.keys(overrides)) {
@@ -189,14 +188,13 @@ export async function main(argv) {
       report.overridden.push(...corrected.applied);
       report.skipped.push(...corrected.stale);
     }
-    const pruned = removeModels(name, catalog, removed);
+    const pruned = removeModels(catalog, removed);
+    dropped.push(...pruned.dropped);
     await write(join(out, name), pruned.merged);
-    if (name === 'models.json') {
-      report.gone = Object.entries(removed)
-        .flatMap(([provider, ids]) => ids.map((id) => `${provider}/${id}`))
-        .filter((id) => !pruned.dropped.includes(id) && !id.endsWith(`/${clientTemplate}`));
-    }
   }
+  report.gone = Object.entries(removed)
+    .flatMap(([provider, ids]) => ids.map((id) => `${provider}/${id}`))
+    .filter((id) => !dropped.includes(id));
   return report;
 }
 
@@ -205,7 +203,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`added: ${report.added.join(', ') || 'none'}`);
   console.log(`overridden: ${report.overridden.join(', ') || 'none'}`);
   if (report.gone.length > 0) {
-    console.log(`no longer upstream, prune from removed.json: ${report.gone.join(', ')}`);
+    console.log(`in removed.json but not upstream now: ${report.gone.join(', ')}. Keep the line, but check its spelling.`);
   }
   if (report.skipped.length > 0) {
     console.log(`already upstream, prune from overlay: ${report.skipped.join(', ')}`);

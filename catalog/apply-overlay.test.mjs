@@ -84,7 +84,7 @@ test('duplicate overlay client models still reject missing inheritance templates
 
 test('removed models leave every plan and the client list, except the client template', () => {
   const removed = { codex: ['gpt-5.5', 'gpt-6-sol'], xai: ['grok-4.6'] };
-  const { merged, dropped } = removeModels('models.json', {
+  const { merged, dropped } = removeModels({
     'codex-free': [{ id: 'gpt-5.5' }, { id: 'gpt-6-luna' }],
     'codex-pro': [{ id: 'gpt-6-sol' }, { id: 'gpt-5.5' }],
     xai: [{ id: 'grok-4.6' }, { id: 'grok-4.7' }],
@@ -95,14 +95,17 @@ test('removed models leave every plan and the client list, except the client tem
   });
   assert.deepEqual(dropped.sort(), ['codex/gpt-5.5', 'codex/gpt-6-sol', 'xai/grok-4.6']);
   const client = { models: [{ slug: 'gpt-5.5' }, { slug: 'gpt-6-sol' }] };
-  assert.deepEqual(removeModels('codex_client_models.json', client, removed).merged.models, [{ slug: 'gpt-5.5' }]);
-  assert.throws(() => removeModels('models.json', { xai: [] }, { claud: ['x'] }), /claud does not exist/);
+  assert.deepEqual(removeModels(client, removed).merged.models, [{ slug: 'gpt-5.5' }]);
+  const devin = { devin: [{ id: 'swe-1-6' }, { id: 'swe-2' }] };
+  assert.deepEqual(removeModels(devin, { devin: ['swe-1-6'] }).merged, { devin: [{ id: 'swe-2' }] });
 });
 
 test('the committed catalog has no removed model', async () => {
   const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'));
-  const { dropped } = removeModels('models.json', await read('models/models.json'), await read('removed.json'));
-  assert.deepEqual(dropped, [], 'run catalog/refresh.sh');
+  const removed = await read('removed.json');
+  for (const file of ['models', 'codex_client_models', 'devin_models']) {
+    assert.deepEqual(removeModels(await read(`models/${file}.json`), removed).dropped, [], 'run catalog/refresh.sh');
+  }
 });
 
 test('the committed catalog includes every overlay model', async () => {

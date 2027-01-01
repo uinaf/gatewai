@@ -504,7 +504,7 @@ func TestAdvertiserAndBrowser_Integration(t *testing.T) {
 		}
 	}()
 
-	browseCtx, browseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	browseCtx, browseCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer browseCancel()
 	browser := NewZeroconfBrowser(ifaces...)
 	results, err := browser.Browse(browseCtx, DefaultServiceType, DefaultDomain)

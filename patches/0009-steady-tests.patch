@@ -149,6 +149,103 @@ index bad02042069d149efba40a42ba5727dad12c5120..2a879dec5129b493cfa3cc657a4f3e4d
  		},
  	} {
  		t.Run(tc.name, func(t *testing.T) {
+diff --git a/internal/runtime/executor/xai_executor_test.go b/internal/runtime/executor/xai_executor_test.go
+index 674afef8f4cc331d7ba3ec4fe7df5b004e5a590d..6253315463bd70de578005b0cf05d8c2d7266491 100644
+--- a/internal/runtime/executor/xai_executor_test.go
++++ b/internal/runtime/executor/xai_executor_test.go
+@@ -44,6 +44,15 @@ func testContextWithAPIKey(apiKey string) context.Context {
+ 	return context.WithValue(context.Background(), "gin", ginCtx)
+ }
+ 
++// testServerTransportContext routes executor requests through the test server's own
++// transport. httptest.Server.Close closes http.DefaultTransport's idle connections, and
++// net/http returns a bodyless response's connection to that idle pool before handing the
++// response to the client. Parallel tests share DefaultTransport, so another test's
++// server.Close can turn this request into "http: CloseIdleConnections called".
++func testServerTransportContext(server *httptest.Server) context.Context {
++	return context.WithValue(context.Background(), "cliproxy.roundtripper", server.Client().Transport)
++}
++
+ func TestCountXAIInputTokensExcludesRequestStructure(t *testing.T) {
+ 	enc, err := tokenizer.Get(tokenizer.O200kBase)
+ 	if err != nil {
+@@ -8214,6 +8223,7 @@ func TestXAIExecutorExecuteReturnsTerminalStreamFailures(t *testing.T) {
+ 				_, _ = io.WriteString(w, tc.sseBody)
+ 			}))
+ 			defer server.Close()
++			ctx := testServerTransportContext(server)
+ 
+ 			exec := NewXAIExecutor(&config.Config{})
+ 			auth := &cliproxyauth.Auth{
+@@ -8222,7 +8232,7 @@ func TestXAIExecutorExecuteReturnsTerminalStreamFailures(t *testing.T) {
+ 				Metadata:   map[string]any{"access_token": "xai-token"},
+ 			}
+ 			payload := []byte(`{"model":"grok-4.7","stream":false,"messages":[{"role":"user","content":"Reply with one word: ready."}]}`)
+-			_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++			_, err := exec.Execute(ctx, auth, cliproxyexecutor.Request{
+ 				Model:   "grok-4.7",
+ 				Payload: payload,
+ 			}, cliproxyexecutor.Options{
+@@ -8287,6 +8297,7 @@ func TestXAIExecutorExecuteEmptyStreamReturns502(t *testing.T) {
+ 				_, _ = io.WriteString(w, tc.body)
+ 			}))
+ 			defer server.Close()
++			ctx := testServerTransportContext(server)
+ 
+ 			exec := NewXAIExecutor(&config.Config{})
+ 			auth := &cliproxyauth.Auth{
+@@ -8295,7 +8306,7 @@ func TestXAIExecutorExecuteEmptyStreamReturns502(t *testing.T) {
+ 				Metadata:   map[string]any{"access_token": "xai-token"},
+ 			}
+ 			payload := []byte(`{"model":"grok-4.7","stream":false,"messages":[{"role":"user","content":"hello"}]}`)
+-			_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++			_, err := exec.Execute(ctx, auth, cliproxyexecutor.Request{
+ 				Model:   "grok-4.7",
+ 				Payload: payload,
+ 			}, cliproxyexecutor.Options{
+@@ -8433,6 +8444,7 @@ func TestXAIExecutorExecuteTruncatedCompletedFrameReturnsIncompleteStream(t *tes
+ 		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_1\"")
+ 	}))
+ 	defer server.Close()
++	ctx := testServerTransportContext(server)
+ 
+ 	exec := NewXAIExecutor(&config.Config{})
+ 	auth := &cliproxyauth.Auth{
+@@ -8441,7 +8453,7 @@ func TestXAIExecutorExecuteTruncatedCompletedFrameReturnsIncompleteStream(t *tes
+ 		Metadata:   map[string]any{"access_token": "xai-token"},
+ 	}
+ 	payload := []byte(`{"model":"grok-4.7","input":"hello"}`)
+-	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++	_, err := exec.Execute(ctx, auth, cliproxyexecutor.Request{
+ 		Model:   "grok-4.7",
+ 		Payload: payload,
+ 	}, cliproxyexecutor.Options{
+@@ -8516,6 +8528,7 @@ func TestXAIExecutorExecuteCustomApplyPatchEmptyAndIncompleteStreamsDoNotCooldow
+ 				_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"grok-4.7\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\"}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n")
+ 			}))
+ 			defer server.Close()
++			ctx := testServerTransportContext(server)
+ 
+ 			manager := cliproxyauth.NewManager(nil, &cliproxyauth.RoundRobinSelector{}, nil)
+ 			manager.RegisterExecutor(NewXAIExecutor(&config.Config{}))
+@@ -8544,7 +8557,7 @@ func TestXAIExecutorExecuteCustomApplyPatchEmptyAndIncompleteStreamsDoNotCooldow
+ 				Stream:          false,
+ 			}
+ 
+-			_, errFirst := manager.Execute(context.Background(), []string{"xai"}, cliproxyexecutor.Request{
++			_, errFirst := manager.Execute(ctx, []string{"xai"}, cliproxyexecutor.Request{
+ 				Model:   "grok-4.7",
+ 				Payload: payload,
+ 			}, opts)
+@@ -8568,7 +8581,7 @@ func TestXAIExecutorExecuteCustomApplyPatchEmptyAndIncompleteStreamsDoNotCooldow
+ 				t.Fatalf("first error %T (%v) must implement IsRequestScoped() = true", errFirst, errFirst)
+ 			}
+ 
+-			resp, errSecond := manager.Execute(context.Background(), []string{"xai"}, cliproxyexecutor.Request{
++			resp, errSecond := manager.Execute(ctx, []string{"xai"}, cliproxyexecutor.Request{
+ 				Model:   "grok-4.7",
+ 				Payload: payload,
+ 			}, opts)
 diff --git a/internal/wstunnel/hub_exchange_test.go b/internal/wstunnel/hub_exchange_test.go
 index 0a116edfa2b0bfba8f993abaa7089ac76f3aa79c..79d25a29fe3225619543466365dd4c37d8a45270 100644
 --- a/internal/wstunnel/hub_exchange_test.go

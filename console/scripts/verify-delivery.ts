@@ -10,11 +10,11 @@ try {
 			cfg,
 			`CONSTANT Fault = "${fault}"\nSPECIFICATION Spec\nINVARIANTS Recoverable Unique\n`,
 		);
-		const run = spawnSync(
-			"npx",
-			["--yes", "--ignore-scripts", "everystate", "-config", cfg, "Delivery.tla"],
-			{ cwd: new URL("../tla/", import.meta.url), encoding: "utf8", timeout: 120000 },
-		);
+		const run = spawnSync("pnpm", ["exec", "everystate", "-config", cfg, "Delivery.tla"], {
+			cwd: new URL("../tla/", import.meta.url),
+			encoding: "utf8",
+			timeout: 120000,
+		});
 		if (run.error) throw run.error;
 		const log = run.stdout + run.stderr;
 		const expected =

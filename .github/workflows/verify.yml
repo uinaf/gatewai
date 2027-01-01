@@ -56,6 +56,5 @@ jobs:
       - name: Smoke test the console image
         working-directory: console
         run: |
-          test "$(sed -nE 's/^FROM .*node:([0-9.]+)-.*/\1/p' Dockerfile | sort -u)" = "$(cat .node-version)"
-          docker build --tag gatewai-console:ci .
+          docker build --build-arg NODE_VERSION="$(cat .node-version)" --tag gatewai-console:ci .
           pnpm run smoke gatewai-console:ci

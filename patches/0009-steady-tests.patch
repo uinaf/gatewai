@@ -388,6 +388,57 @@ index fe25493e4cface30bbbc60a0ecdfedcf3080e9ae..8cb70cb626ec1b9aa0989ec3a7acf4c4
  
  	// Poll until refresh is called (should be immediate since expired)
  	for start := time.Now(); refreshCalls.Load() == 0 && time.Since(start) < 2*time.Second; {
+diff --git a/sdk/cliproxy/auth/conductor_issue7720_test.go b/sdk/cliproxy/auth/conductor_issue7720_test.go
+index fcb479dc25d04eda427c25c1da1e4a09657d6619..aa7fd82aa1ff8c74a84b6c7b5e3edc66cb36b330 100644
+--- a/sdk/cliproxy/auth/conductor_issue7720_test.go
++++ b/sdk/cliproxy/auth/conductor_issue7720_test.go
+@@ -129,9 +129,7 @@ func TestIssue7720_RefreshBootstrapRetryPreservesCooldownOnCancel(t *testing.T)
+ 
+ // issue7720MidStreamCancelExecutor returns a stream that emits a context.Canceled error
+ // after the first payload chunk when ctx is canceled.
+-type issue7720MidStreamCancelExecutor struct {
+-	cancel context.CancelFunc
+-}
++type issue7720MidStreamCancelExecutor struct{}
+ 
+ func (*issue7720MidStreamCancelExecutor) Identifier() string { return "issue7720" }
+ 
+@@ -140,15 +138,11 @@ func (*issue7720MidStreamCancelExecutor) Execute(context.Context, *Auth, cliprox
+ }
+ 
+ func (e *issue7720MidStreamCancelExecutor) ExecuteStream(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+-	chunks := make(chan cliproxyexecutor.StreamChunk, 3)
++	chunks := make(chan cliproxyexecutor.StreamChunk, 2)
+ 	// Send a valid payload first so readStreamBootstrap succeeds and wrapStreamResult is entered
+ 	chunks <- cliproxyexecutor.StreamChunk{Payload: []byte(`{"type":"response.created"}`)}
+-	// Cancel context after bootstrap succeeds, then emit a plain cancellation error mid-stream
+-	go func() {
+-		e.cancel()
+-		chunks <- cliproxyexecutor.StreamChunk{Err: context.Canceled}
+-		close(chunks)
+-	}()
++	chunks <- cliproxyexecutor.StreamChunk{Err: context.Canceled}
++	close(chunks)
+ 	return &cliproxyexecutor.StreamResult{Chunks: chunks}, nil
+ }
+ 
+@@ -171,7 +165,7 @@ func TestIssue7720_MidStreamPlainCancelDoesNotRecordFailure(t *testing.T) {
+ 	auth := &Auth{ID: "issue7720-midstream-auth-" + uuid.NewString(), Provider: "issue7720", Status: StatusActive}
+ 	manager := NewManager(nil, nil, nil)
+ 	manager.SetRetryConfig(0, 0, 0)
+-	manager.RegisterExecutor(&issue7720MidStreamCancelExecutor{cancel: cancel})
++	manager.RegisterExecutor(&issue7720MidStreamCancelExecutor{})
+ 	registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
+ 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+ 	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+@@ -183,6 +177,7 @@ func TestIssue7720_MidStreamPlainCancelDoesNotRecordFailure(t *testing.T) {
+ 	if errStream != nil {
+ 		t.Fatalf("ExecuteStream() error = %v", errStream)
+ 	}
++	cancel()
+ 	for range streamResult.Chunks {
+ 		// drain
+ 	}
 diff --git a/sdk/cliproxy/plugin_model_refresh_test.go b/sdk/cliproxy/plugin_model_refresh_test.go
 index e162d0bb57bef3aa20c34eba24911b8068496720..947f0c4162759e16d1b64f4bfbe43ff84495f180 100644
 --- a/sdk/cliproxy/plugin_model_refresh_test.go

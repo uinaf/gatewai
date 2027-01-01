@@ -92,7 +92,8 @@ Older gateways without queue metrics continue one batch per pass.
 
 ## Develop
 
-Use Node 26 and the pnpm version in `package.json`. Run `lefthook install`
+Use the Node version in [Dockerfile](Dockerfile) and the pnpm version in
+[package.json](package.json). Run `lefthook install`
 from the repository root for staged-file checks. Run the commands below from `console/`.
 Set `GATEWAI_COLLECT=false` in `.env.local` when another console is collecting
 from the same gateway.

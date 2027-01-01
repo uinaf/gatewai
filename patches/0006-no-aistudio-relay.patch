@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] no-aistudio-relay
+
+Never open the AI Studio relay. Any client key could register there and receive other clients' requests.
+
+diff --git a/sdk/cliproxy/service_lifecycle.go b/sdk/cliproxy/service_lifecycle.go
+index d54788e5934889f42162310e0bfcae49e7a06e50..4f3532d03fbb86d0a79ae77eddfa9f2b21bfca02 100644
+--- a/sdk/cliproxy/service_lifecycle.go
++++ b/sdk/cliproxy/service_lifecycle.go
+@@ -130,7 +130,7 @@ func (s *Service) Run(ctx context.Context) error {
+ 
+ 	// legacy clients removed; no caches to refresh
+ 
+-	s.ensureWebsocketGateway()
++	// No AI Studio relay: a client key could open /v1/ws and receive other keys' requests.
+ 	if homeEnabled {
+ 		s.registerAvailableExecutors(ctx, executorRegistrationOptions{
+ 			includeBaseline: true,

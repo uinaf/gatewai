@@ -1,72 +1,19 @@
-# Binaries
-cli-proxy-api
-*.exe
+# Built by scripts/tree.sh
+/tree/
+/go.work
+/go.work.sum
+/release.json
+/catalog/models/
 
-# Configuration
-config.yaml
+# What the gateway writes when it runs here
+/cli-proxy-api
+/config.yaml
+/auths/
+/logs/
+/plugins/
+/static/
+/pgstore/
+/gitstore/
+/objectstore/
 .env
-
-# Generated content
-bin/*
-/logs
-conv/*
-temp/*
-refs/*
-plugins/*
-examples/plugin/bin/*
-
-# Storage backends
-pgstore/*
-gitstore/*
-objectstore/*
-
-# Static assets
-static/*
-
-# Authentication data
-auths/*
-/auths
-!auths/.gitkeep
-
-# Documentation
-docs/*
-!docs/codex-persistent.md
-!docs/management-api-v8.md
-!docs/websocket-tunnel.md
-!docs/websocket-tunnel_CN.md
-AGENTS.md
-CLAUDE.md
-GEMINI.md
-AGENTS.override.md
-
-# Tooling metadata
-.vscode/*
-.worktrees/
-.codex/*
-.claude/*
-.claude
-.gemini/*
-.serena/*
-.agent/*
-.agents
-.pi
-.agents/*
-.opencode/*
-.idea/*
-.beads/*
-.bmad/*
-_bmad/*
-_bmad-output/*
-.gocache/
-.gitnexus/
-
-# macOS
 .DS_Store
-._*
-
-# docker
-docker-compose.override.yml
-
-
-# Local LLM Wiki vault
-.llm-wiki

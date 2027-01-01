@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] embedded-catalogs
+
+Serve only the model catalog in the image. Upstream's default replaces it with its own copy every three hours.
+
+diff --git a/config.example.yaml b/config.example.yaml
+index b96303d3bdaa19220c1e1330329b38a5fe2e664c..c496c9093af8f55dfc4186588fe695b70d9beff4 100644
+--- a/config.example.yaml
++++ b/config.example.yaml
+@@ -10,8 +10,8 @@
+ config-version: 8
+ 
+ # Optional model catalog sources: http(s) URLs or absolute local file paths.
+-# Each explicit source overrides --local-model; otherwise --local-model uses
+-# embedded catalogs, and normal mode uses the official remote sources.
++# Gatewai starts with embedded catalogs by default. An explicit source
++# overrides the embedded default, including with --local-model.
+ # Failed refreshes retain the last valid catalog; custom sources never fall back
+ # to official URLs. Files and URLs are refreshed every 3 hours and on source changes.
+ # Home mode never loads the general catalog, even when explicitly configured.
+diff --git a/internal/registry/catalog_sources.go b/internal/registry/catalog_sources.go
+index 0610a3f2282137749c2cb2067582d790957cba6f..70524d7c0d89c0af7a2dac2042fb1ec1ec9b3e77 100644
+--- a/internal/registry/catalog_sources.go
++++ b/internal/registry/catalog_sources.go
+@@ -76,6 +76,7 @@ func (u *catalogUpdater) configure(ctx context.Context, source string) {
+ }
+ 
+ func (u *catalogUpdater) configureWithProxy(ctx context.Context, source, proxyURL string) {
++	source = uinafCatalogSource(source)
+ 	proxyKey := ""
+ 	if isRemoteCatalogSource(source) {
+ 		proxyKey = strings.TrimSpace(proxyURL)

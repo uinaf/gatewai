@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] fixed-antigravity-version
+
+Never fetch the Antigravity version. The gateway reports the built-in version and makes no call for it.
+
+diff --git a/internal/misc/antigravity_version.go b/internal/misc/antigravity_version.go
+index 5cce90af47ba2ad0bbadc663dd48b26843a9fc73..166ca82efa6011052fa5ce400bd25f23675c5540 100644
+--- a/internal/misc/antigravity_version.go
++++ b/internal/misc/antigravity_version.go
+@@ -97,6 +97,9 @@ func StartAntigravityVersionUpdaterWithProxyProvider(ctx context.Context, proxyP
+ }
+ 
+ func startAntigravityVersionUpdater(ctx context.Context, proxyURL string, proxyProvider func() string, replaceActive bool) {
++	if uinafSkipAntigravityVersionUpdater() {
++		return
++	}
+ 	if ctx == nil {
+ 		ctx = context.Background()
+ 	}

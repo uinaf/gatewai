@@ -5,7 +5,7 @@ take usage events before the first one reads them.
 
 ## Run
 
-In the proxy's [configuration](../config.example.yaml), set `management.secret-key`
+In the proxy's [configuration](https://github.com/router-for-me/CLIProxyAPI/blob/main/config.example.yaml), set `management.secret-key`
 to a separate key, leave `management.allow-remote` off and enable
 `observability.usage.usage-statistics-enabled` for the ledger. Save the original
 key in `/etc/gatewai/management-key` before starting the proxy. The proxy
@@ -31,7 +31,7 @@ check [collector health](http://127.0.0.1:8080/healthz) for a `usage` error.
 Quota can still show the last successful reading.
 
 Upgrade the gateway first. Durable queues require the v8
-[acknowledgement endpoint](../docs/management-api-v8.md#operational-endpoints).
+[acknowledgement endpoint](../docs/usage-queue.md).
 When upgrading the console, switch `GATEWAI_MANAGEMENT_URL` to a base ending
 in `/v8/management` at the same time. The console rejects a v0 base URL.
 
@@ -120,7 +120,8 @@ pnpm run smoke gatewai-console:local
 to test usage delivery. To run it locally after building the console:
 
 ```bash
-go build -C .. -o console/test-output ./cmd/server
+../scripts/tree.sh
+go build -C ../tree -o ../console/test-output ./cmd/server
 node scripts/management.integration.ts ./test-output
 rm test-output
 ```

@@ -1,5 +1,3 @@
-import { join } from "node:path";
-
 import { ConfigProvider, Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -10,7 +8,6 @@ import { health } from "#/server/health";
 import { popOnce } from "#/server/ledger/collector";
 import { readCollectorState, writeCollectorState } from "#/server/ledger/store";
 import { ManagementApi } from "#/server/management/api";
-import { tempDir } from "#/server/temp-dir";
 
 const delivery = (index: number) => ({
 	request_id: `00000000-0000-7000-8000-${String(index).padStart(12, "0")}`,
@@ -56,7 +53,7 @@ const fixture = (count: number, storageError = false, fail?: (method: string) =>
 		Layer.provide(
 			ConfigProvider.layer(
 				ConfigProvider.fromUnknown({
-					GATEWAI_DB_PATH: join(tempDir("delivery-"), "test.sqlite"),
+					GATEWAI_DB_PATH: ":memory:",
 					GATEWAI_MANAGEMENT_KEY: "synthetic",
 				}),
 			),

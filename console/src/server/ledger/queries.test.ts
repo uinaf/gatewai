@@ -1,5 +1,3 @@
-import { join } from "node:path";
-
 import { ConfigProvider, Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { expect, test } from "vite-plus/test";
@@ -19,14 +17,13 @@ import {
 import { type Credential, poolsOf } from "#/server/management/credential";
 import authFiles from "#/server/management/fixtures/auth-files.json";
 import { AuthFiles } from "#/server/management/schema";
-import { tempDir } from "#/server/temp-dir";
 
 const layer = () =>
 	Database.pipe(
 		Layer.provide(
 			ConfigProvider.layer(
 				ConfigProvider.fromUnknown({
-					GATEWAI_DB_PATH: join(tempDir("gatewai-queries-"), "q.sqlite"),
+					GATEWAI_DB_PATH: ":memory:",
 				}),
 			),
 		),

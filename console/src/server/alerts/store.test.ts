@@ -5,7 +5,7 @@ import { ConfigProvider, Effect, Layer, ManagedRuntime } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import fc from "fast-check";
-import { expect, test } from "vite-plus/test";
+import { expect, onTestFinished, test } from "vite-plus/test";
 
 import { runAlerts } from "#/server/alerts/run";
 import { Database } from "#/server/database";
@@ -213,31 +213,39 @@ test("each pair fires with exactly one open incident, and each crossing sends on
 	const dir = tempDir("gatewai-alerts-model-");
 	const rulesFile = join(dir, "alerts.json");
 	writeFileSync(rulesFile, JSON.stringify({ rules: RULES }));
+	let sent: Array<{ text: string }> = [];
+	const client = HttpClient.make((request) => {
+		if (request.body._tag === "Uint8Array" && request.url.includes("/sendMessage")) {
+			sent.push(JSON.parse(new TextDecoder().decode(request.body.body)));
+		}
+		return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 })));
+	});
+	const runtime = ManagedRuntime.make(
+		Layer.mergeAll(Database, Layer.succeed(HttpClient.HttpClient, client)).pipe(
+			Layer.provideMerge(
+				ConfigProvider.layer(
+					ConfigProvider.fromUnknown({
+						GATEWAI_DB_PATH: ":memory:",
+						GATEWAI_ALERTS_FILE: rulesFile,
+						GATEWAI_TELEGRAM_BOT_TOKEN: "fake-token",
+						GATEWAI_TELEGRAM_CHAT_ID: "42",
+					}),
+				),
+			),
+		),
+	);
+	onTestFinished(() => runtime.dispose());
+	const reset = Effect.gen(function* () {
+		const sql = yield* SqlClient.SqlClient;
+		yield* sql`DELETE FROM alert_state`;
+		yield* sql`DELETE FROM alert_incidents`;
+		yield* sql`DELETE FROM collector_state`;
+		yield* sql`DELETE FROM sqlite_sequence`;
+	});
 	await fc.assert(
 		fc.asyncProperty(fc.array(action, { maxLength: 60, size: "max" }), async (actions) => {
-			const sent: Array<{ text: string }> = [];
-			const client = HttpClient.make((request) => {
-				if (request.body._tag === "Uint8Array" && request.url.includes("/sendMessage")) {
-					sent.push(JSON.parse(new TextDecoder().decode(request.body.body)));
-				}
-				return Effect.succeed(
-					HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 })),
-				);
-			});
-			const runtime = ManagedRuntime.make(
-				Layer.mergeAll(Database, Layer.succeed(HttpClient.HttpClient, client)).pipe(
-					Layer.provideMerge(
-						ConfigProvider.layer(
-							ConfigProvider.fromUnknown({
-								GATEWAI_DB_PATH: ":memory:",
-								GATEWAI_ALERTS_FILE: rulesFile,
-								GATEWAI_TELEGRAM_BOT_TOKEN: "fake-token",
-								GATEWAI_TELEGRAM_CHAT_ID: "42",
-							}),
-						),
-					),
-				),
-			);
+			sent = [];
+			await runtime.runPromise(reset);
 			const model: Model = {
 				files: [],
 				pairs: new Map(),
@@ -246,63 +254,58 @@ test("each pair fires with exactly one open incident, and each crossing sends on
 			};
 			const firingInModel = () =>
 				[...model.pairs].filter(([, p]) => p.firing).map(([k]) => k.replace("\u0000", " "));
-			try {
-				for (const step of actions) {
-					const index = "pick" in step ? step.pick % Math.max(model.files.length, 1) : -1;
-					const file = model.files[index];
-					switch (step.tag) {
-						case "wait":
-							model.now += step.seconds * 1000;
-							break;
-						case "add":
-							model.files.push({
-								name: fileName(step.account, model.next++),
-								account: step.account,
-								status: step.status,
-							});
-							break;
-						case "status":
-							if (file) model.files[index] = { ...file, status: step.status };
-							break;
-						case "remove":
-							if (file) model.files.splice(index, 1);
-							break;
-						case "relogin":
-							if (file)
-								model.files[index] = { ...file, name: fileName(file.account, model.next++) };
-							break;
-						case "switch":
-							if (file) model.files[index] = { ...file, account: step.account };
-							break;
-						case "outage":
-						case "pass": {
-							const now = new Date(model.now).toISOString();
-							const before = sent.length;
-							const pools =
-								step.tag === "pass"
-									? { observedAt: now, credentials: model.files.map(credentialOf) }
-									: null;
-							await runtime.runPromise(runAlerts(pools, now));
-							const expected = step.tag === "pass" ? modelPass(model) : [];
-							const messages = sent.slice(before).map(({ text }) => {
-								const [head, who] = text.split("\n");
-								const title = /^(🔴|✅) <b>(.*)<\/b>$/u.exec(head ?? "");
-								return `${title?.[1] === "🔴" ? "FIRING" : "RESOLVED"} ${title?.[2]} · ${who}`;
-							});
-							expect(messages.sort()).toEqual(expected.sort());
-							const rows = await runtime.runPromise(pairsWithIncidents);
-							expect(rows.filter((r) => Number(r.open) !== (r.firing === 1 ? 1 : 0))).toEqual([]);
-							expect(
-								rows
-									.filter((r) => r.firing === 1)
-									.map((r) => `${r.rule_id} ${r.subject}`)
-									.sort(),
-							).toEqual(firingInModel().sort());
-						}
+			for (const step of actions) {
+				const index = "pick" in step ? step.pick % Math.max(model.files.length, 1) : -1;
+				const file = model.files[index];
+				switch (step.tag) {
+					case "wait":
+						model.now += step.seconds * 1000;
+						break;
+					case "add":
+						model.files.push({
+							name: fileName(step.account, model.next++),
+							account: step.account,
+							status: step.status,
+						});
+						break;
+					case "status":
+						if (file) model.files[index] = { ...file, status: step.status };
+						break;
+					case "remove":
+						if (file) model.files.splice(index, 1);
+						break;
+					case "relogin":
+						if (file) model.files[index] = { ...file, name: fileName(file.account, model.next++) };
+						break;
+					case "switch":
+						if (file) model.files[index] = { ...file, account: step.account };
+						break;
+					case "outage":
+					case "pass": {
+						const now = new Date(model.now).toISOString();
+						const before = sent.length;
+						const pools =
+							step.tag === "pass"
+								? { observedAt: now, credentials: model.files.map(credentialOf) }
+								: null;
+						await runtime.runPromise(runAlerts(pools, now));
+						const expected = step.tag === "pass" ? modelPass(model) : [];
+						const messages = sent.slice(before).map(({ text }) => {
+							const [head, who] = text.split("\n");
+							const title = /^(🔴|✅) <b>(.*)<\/b>$/u.exec(head ?? "");
+							return `${title?.[1] === "🔴" ? "FIRING" : "RESOLVED"} ${title?.[2]} · ${who}`;
+						});
+						expect(messages.sort()).toEqual(expected.sort());
+						const rows = await runtime.runPromise(pairsWithIncidents);
+						expect(rows.filter((r) => Number(r.open) !== (r.firing === 1 ? 1 : 0))).toEqual([]);
+						expect(
+							rows
+								.filter((r) => r.firing === 1)
+								.map((r) => `${r.rule_id} ${r.subject}`)
+								.sort(),
+						).toEqual(firingInModel().sort());
 					}
 				}
-			} finally {
-				await runtime.dispose();
 			}
 		}),
 		{

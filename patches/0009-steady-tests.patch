@@ -1,0 +1,475 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] steady-tests
+
+Fix upstream tests that race or fail. Tests and their data only, so a change here releases nothing. The image embeds catalog/models.
+
+diff --git a/internal/api/middleware/request_logging_test.go b/internal/api/middleware/request_logging_test.go
+index 4c2e636589680ba8793f773f322ba7dbb683fb30..00f4f5ba03bcdab7f28489a6447b30dc1f12fb4f 100644
+--- a/internal/api/middleware/request_logging_test.go
++++ b/internal/api/middleware/request_logging_test.go
+@@ -928,15 +928,21 @@ func TestCaptureRequestInfoBoundsZstdExpansionWithoutAConfiguredLimit(t *testing
+ 	}
+ }
+ 
+-// The classic bomb (one segment frame that declares its whole content as its window, 49 KB for 512 MiB) is not decoded at all: its
+-// window is past the bound, so the raw bytes are logged and nothing large is allocated.
++// A single-segment frame uses its full content size as the decoding window.
+ func TestCaptureRequestInfoDoesNotDecodeASingleSegmentBomb(t *testing.T) {
+ 	gin.SetMode(gin.TestMode)
+-	encoder, errNewWriter := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBestCompression))
++	encoder, errNewWriter := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithSingleSegment(true))
+ 	if errNewWriter != nil {
+ 		t.Fatal(errNewWriter)
+ 	}
+ 	bomb := encoder.EncodeAll(make([]byte, 64<<20), nil)
++	var header zstd.Header
++	if err := header.Decode(bomb); err != nil {
++		t.Fatal(err)
++	}
++	if !header.SingleSegment || header.FrameContentSize != 64<<20 {
++		t.Fatal("expected a single-segment 64 MiB frame")
++	}
+ 	if int64(len(bomb)) > maxErrorOnlyCapturedRequestBodyBytes {
+ 		t.Fatalf("the probe body is %d bytes", len(bomb))
+ 	}
+diff --git a/internal/api/server_tunnel_test.go b/internal/api/server_tunnel_test.go
+index 91c25164c6786f8298ea76be1e7865bbad3d4138..712e0900c4c0b971aa591926083858859b4e3e1f 100644
+--- a/internal/api/server_tunnel_test.go
++++ b/internal/api/server_tunnel_test.go
+@@ -146,8 +146,19 @@ func TestServerWebsocketTunnel_EndToEndAndTenantIsolation(t *testing.T) {
+ 		t.Fatalf("Dial server without type = (%v, %v, %s), want 400 invalid or missing type", badResp, errBadDial, string(badBody))
+ 	}
+ 
+-	srvA1 := dialServerTunnelWithType(t, httpSrv.URL, "tenant-a", wstunnel.RoleServer, "srv-a1", "Server A1", "cpa-desktop")
+-	_ = dialServerTunnelWithType(t, httpSrv.URL, "tenant-b", wstunnel.RoleServer, "srv-b1", "Server B1", "cpa-cloud")
++	register := func(tenant, id, name, kind string) {
++		t.Helper()
++		observer := dialServerTunnel(t, httpSrv.URL, tenant, wstunnel.RoleClient, "observer", "Observer")
++		_ = readServerTunnelJSON(t, observer)
++		_ = dialServerTunnelWithType(t, httpSrv.URL, tenant, wstunnel.RoleServer, id, name, kind)
++		event := readServerTunnelJSON(t, observer)
++		if event.Get("type").String() != wstunnel.ControlTypeServerOnline || event.Get("server.uuid").String() != id {
++			t.Fatalf("unexpected registration for %s: %s", tenant, event.Raw)
++		}
++		_ = observer.Close()
++	}
++	register("tenant-a", "srv-a1", "Server A1", "cpa-desktop")
++	register("tenant-b", "srv-b1", "Server B1", "cpa-cloud")
+ 
+ 	cliA := dialServerTunnel(t, httpSrv.URL, "tenant-a", wstunnel.RoleClient, "cli-a1", "Client A1")
+ 	initList := readServerTunnelJSON(t, cliA)
+@@ -200,7 +211,6 @@ func TestServerWebsocketTunnel_EndToEndAndTenantIsolation(t *testing.T) {
+ 		offline.Get("server.type").String() != "build-runner" {
+ 		t.Fatalf("unexpected server_offline event: %s", offline.Raw)
+ 	}
+-	_ = srvA1
+ }
+ 
+ func TestServerWebsocketTunnel_NonGetMethodsReturn405AndPreserveCORSOptions(t *testing.T) {
+@@ -366,9 +376,13 @@ func TestServerWebsocketTunnel_HotReloadRevokesRemovedKeyOnly(t *testing.T) {
+ 	httpSrv := httptest.NewServer(apiSrv.Handler())
+ 	t.Cleanup(httpSrv.Close)
+ 
+-	srvKeep := dialServerTunnel(t, httpSrv.URL, "key-keep", wstunnel.RoleServer, "s-keep", "Keep Server")
+ 	cliKeep := dialServerTunnel(t, httpSrv.URL, "key-keep", wstunnel.RoleClient, "c-keep", "Keep Client")
+ 	_ = readServerTunnelJSON(t, cliKeep)
++	srvKeep := dialServerTunnel(t, httpSrv.URL, "key-keep", wstunnel.RoleServer, "s-keep", "Keep Server")
++	online := readServerTunnelJSON(t, cliKeep)
++	if online.Get("type").String() != wstunnel.ControlTypeServerOnline || online.Get("server.uuid").String() != "s-keep" {
++		t.Fatalf("unexpected server_online event: %s", online.Raw)
++	}
+ 
+ 	cliRevoke := dialServerTunnel(t, httpSrv.URL, "key-revoke", wstunnel.RoleClient, "c-revoke", "Revoke Client")
+ 	_ = readServerTunnelJSON(t, cliRevoke)
+diff --git a/internal/registry/models/models.json b/internal/registry/models/models.json
+index eb4d4db6d0b220d41a10885ff544a2bc9a798756..952ce301f89a3b2cde2221b71a8dfccfbf6d49d2 100644
+--- a/internal/registry/models/models.json
++++ b/internal/registry/models/models.json
+@@ -4109,7 +4109,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+@@ -4596,7 +4596,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+@@ -5083,7 +5083,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+@@ -5570,7 +5570,7 @@
+       },
+       "config": {
+         "override_header": {
+-          "user-agent": "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)",
++          "user-agent": "codex-tui/0.180.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.180.0)",
+           "originator": "codex-tui"
+         }
+       },
+diff --git a/internal/runtime/executor/claude_issue_9432_test.go b/internal/runtime/executor/claude_issue_9432_test.go
+index bad02042069d149efba40a42ba5727dad12c5120..2a879dec5129b493cfa3cc657a4f3e4d0670d908 100644
+--- a/internal/runtime/executor/claude_issue_9432_test.go
++++ b/internal/runtime/executor/claude_issue_9432_test.go
+@@ -802,18 +802,18 @@ func TestClaudeIssue9432_HeaderlessStreamingCommitsBeforeTerminalEvent(t *testin
+ 		{
+ 			name:            "native Claude SSE",
+ 			format:          sdktranslator.FormatClaude,
+-			terminalSnippet: "stop_reason",
++			terminalSnippet: `"stop_reason":"end_turn"`,
+ 		},
+ 		{
+ 			name:            "translated OpenAI SSE",
+ 			format:          sdktranslator.FormatOpenAI,
+-			terminalSnippet: "finish_reason",
++			terminalSnippet: `"finish_reason":"stop"`,
+ 		},
+ 		{
+ 			name:            "headerless thread.create SSE",
+ 			format:          sdktranslator.FormatClaude,
+ 			threadCreate:    true,
+-			terminalSnippet: "stop_reason",
++			terminalSnippet: `"stop_reason":"end_turn"`,
+ 		},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+diff --git a/internal/wstunnel/hub_exchange_test.go b/internal/wstunnel/hub_exchange_test.go
+index 0a116edfa2b0bfba8f993abaa7089ac76f3aa79c..79d25a29fe3225619543466365dd4c37d8a45270 100644
+--- a/internal/wstunnel/hub_exchange_test.go
++++ b/internal/wstunnel/hub_exchange_test.go
+@@ -240,7 +240,15 @@ func TestHubExchange_ManyToManyFullDuplexMultiplexing(t *testing.T) {
+ 	hub := NewHub(Options{})
+ 	hub.UpdateAllowedAPIKeys([]string{"key-mesh"})
+ 	t.Cleanup(hub.Close)
+-	srv := httptest.NewServer(hub)
++	// Dial can return before commitPeer. ServeHTTP returns after registration,
++	// so wait for each server before any client takes its initial snapshot.
++	registered := make(chan struct{}, 1)
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		hub.ServeHTTP(w, r)
++		if r.URL.Query().Get("role") == string(RoleServer) {
++			registered <- struct{}{}
++		}
++	}))
+ 	t.Cleanup(srv.Close)
+ 
+ 	const numPeers = 3
+@@ -248,6 +256,7 @@ func TestHubExchange_ManyToManyFullDuplexMultiplexing(t *testing.T) {
+ 	serverWriteMu := make([]sync.Mutex, numPeers)
+ 	for s := 0; s < numPeers; s++ {
+ 		servers[s] = dialRole(t, srv.URL, "key-mesh", RoleServer, fmt.Sprintf("srv-%d", s), fmt.Sprintf("Server %d", s))
++		waitTunnelSignal(t, registered, "mesh server registration")
+ 	}
+ 
+ 	clients := make([]*websocket.Conn, numPeers)
+diff --git a/internal/wstunnel/hub_review_regression_test.go b/internal/wstunnel/hub_review_regression_test.go
+index d9b84fb6d59d44010acb25c35a7190e38c4e1792..b4cc9716678e2756c1724922e610cba6b5c6f180 100644
+--- a/internal/wstunnel/hub_review_regression_test.go
++++ b/internal/wstunnel/hub_review_regression_test.go
+@@ -236,7 +236,7 @@ func TestHubReview_ByteBudgetBackpressureAndReclaim(t *testing.T) {
+ 	srvSlow := dialRole(t, srv.URL, "key-mem", RoleServer, "srv-mem-slow", "Slow Mem Server")
+ 	srvClean := dialRole(t, srv.URL, "key-mem", RoleServer, "srv-mem-clean", "Clean Mem Server")
+ 	cli := dialRole(t, srv.URL, "key-mem", RoleClient, "cli-mem", "Mem Client")
+-	_ = readTextJSONFrame(t, cli)
++	waitServersVisible(t, cli, "srv-mem-slow", "srv-mem-clean")
+ 
+ 	gotFull := make(chan struct{})
+ 	barrierCh := make(chan error, 1)
+@@ -349,6 +349,7 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
+ 		t.Fatalf("expected initial empty server_list, got %s", initFrame.Raw)
+ 	}
+ 
++	online := make(chan struct{}, 1)
+ 	localServers := make(map[string]ServerInfo)
+ 	doneReading := make(chan struct{})
+ 	go func() {
+@@ -375,6 +376,9 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
+ 					Name: frame.Get("server.name").String(),
+ 					Type: frame.Get("server.type").String(),
+ 				}
++				if id == "ephemeral-srv-0" {
++					online <- struct{}{}
++				}
+ 			case ControlTypeServerOffline:
+ 				delete(localServers, frame.Get("server.uuid").String())
+ 			}
+@@ -389,8 +393,10 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
+ 	}
+ 
+ 	sConn := dialRole(t, srv.URL, "key-lin", RoleServer, "ephemeral-srv-0", "Ephemeral")
++	waitTunnelSignal(t, online, "server_online before race snapshot")
+ 	hookEntered := make(chan struct{})
+ 	var hookOnce sync.Once
++	hub.mu.Lock()
+ 	hub.testBeforeListServersEnqueue = func() {
+ 		hookOnce.Do(func() {
+ 			close(hookEntered)
+@@ -409,6 +415,7 @@ func TestHubReview_ListServersLinearizableWithServerOffline(t *testing.T) {
+ 			}
+ 		})
+ 	}
++	hub.mu.Unlock()
+ 	sendListReq("race-snapshot")
+ 	<-hookEntered
+ 	<-unregistered
+diff --git a/internal/wstunnel/peer_review_test.go b/internal/wstunnel/peer_review_test.go
+index 78f694fe33e0f773c386e48064b362ab4f60718e..330269ebf144da38608501e0511d6fe5dd31d89c 100644
+--- a/internal/wstunnel/peer_review_test.go
++++ b/internal/wstunnel/peer_review_test.go
+@@ -309,7 +309,7 @@ func TestHubBudget_ExhaustedTenantDoesNotStarveAnotherTenant(t *testing.T) {
+ 	t.Cleanup(hub.Close)
+ 	serverB := dialRole(t, srv.URL, "b", RoleServer, "s", "Server")
+ 	clientB := dialRole(t, srv.URL, "b", RoleClient, "c", "Client")
+-	_ = readTextJSONFrame(t, clientB)
++	waitServersVisible(t, clientB, "s")
+ 
+ 	// Paused writers make exact exhaustion independent of TCP buffer sizes.
+ 	tenantA := newRealm()
+@@ -436,7 +436,7 @@ func TestHubLimits_BinaryPayloadAndTransportBoundaries(t *testing.T) {
+ 	t.Cleanup(hub.Close)
+ 	server := dialRole(t, srv.URL, "key", RoleServer, "s", "Server")
+ 	client := dialRole(t, srv.URL, "key", RoleClient, "c", "Client")
+-	_ = readTextJSONFrame(t, client)
++	waitServersVisible(t, client, "s")
+ 	for _, size := range []int{MaxRawPayloadBytes, MaxRawPayloadBytes + 1, MaxInboundFrameBytes - 6, MaxInboundFrameBytes - 5} {
+ 		raw := append([]byte{ProtocolVersion1, PayloadTypeBinary, 1, 1, 'c', 's'}, make([]byte, size)...)
+ 		written := make(chan error, 1)
+diff --git a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go b/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
+index 80a4592dda23397cc0eaf961d9301934da573803..01933db0fee5c27e9c8bf1c5bd6060819d89c49a 100644
+--- a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
++++ b/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
+@@ -1471,13 +1471,16 @@ func TestResponsesWebsocketPinnedContinuationMidStreamOverloadStreamFirstRaceRep
+ 	replayPaused := make(chan struct{})
+ 	releaseReplay := make(chan struct{})
+ 	disconnectDone := make(chan struct{})
++	var disconnectArmed atomic.Bool
+ 
+ 	beforeReplayHook := func() {
+ 		close(replayPaused)
+ 		<-releaseReplay
+ 	}
+ 	afterDisconnectHook := func() {
+-		close(disconnectDone)
++		if disconnectArmed.CompareAndSwap(true, false) {
++			close(disconnectDone)
++		}
+ 	}
+ 	responsesWebsocketBeforeReplayCloseHook.Store(&beforeReplayHook)
+ 	responsesWebsocketAfterDisconnectSubscriberHook.Store(&afterDisconnectHook)
+@@ -1564,6 +1567,7 @@ func TestResponsesWebsocketPinnedContinuationMidStreamOverloadStreamFirstRaceRep
+ 
+ 	// Fire disconnectCh while the handler is paused in that exact window and wait for
+ 	// the disconnect subscriber to finish before releasing the 1012 replay close.
++	disconnectArmed.Store(true)
+ 	exec.TriggerDisconnect(sessionID, overloadErr)
+ 	select {
+ 	case <-disconnectDone:
+diff --git a/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go b/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go
+index be4bc634c035d7dce7c7aee35cf313c2935d08bf..7f2ca30b079a0effdc25ce6cac7a673d45d8c831 100644
+--- a/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go
++++ b/sdk/api/handlers/openai/openai_responses_websocket_prewarm_fallback_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+ 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+ 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+ 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+ )
+@@ -35,6 +36,7 @@ type prewarmSessionTrackingExecutor struct {
+ 	requiredUpstreamWS []bool
+ 	closedSessionIDs   []string
+ 	disconnectChans    map[string]chan error
++	lastStream         context.Context
+ 	responseIDPrefix   string
+ }
+ 
+@@ -47,6 +49,7 @@ func (e *prewarmSessionTrackingExecutor) Execute(context.Context, *coreauth.Auth
+ func (e *prewarmSessionTrackingExecutor) ExecuteStream(ctx context.Context, _ *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+ 	e.mu.Lock()
+ 	e.streamCalls++
++	e.lastStream = ctx
+ 	callNum := e.streamCalls
+ 	e.payloads = append(e.payloads, bytes.Clone(req.Payload))
+ 	e.models = append(e.models, req.Model)
+@@ -736,7 +739,29 @@ func TestResponsesWebsocketLocalPrewarmAfterWSSwitchToPluginRoute(t *testing.T)
+ 			t.Fatalf("turn 3 type = %q, want %q", got, wsEventTypeCompleted)
+ 		}
+ 
+-		// Trigger an upstream disconnect on the replacement session channel and verify downstream receives 1009.
++		// Reading the completed frame can race the server releasing its write lock.
++		// A disconnect during a write intentionally closes without a close frame.
++		codexExec.mu.Lock()
++		stream := codexExec.lastStream
++		calls := codexExec.streamCalls
++		codexExec.mu.Unlock()
++		if calls != 2 || !usage.StreamDeliveryTracked(stream) {
++			t.Fatalf("expected tracked delivery for the replacement stream, got %d calls", calls)
++		}
++		delivered := make(chan error, 1)
++		go func() {
++			err, _ := usage.WaitStreamDelivery(stream)
++			delivered <- err
++		}()
++		select {
++		case err := <-delivered:
++			if err != nil {
++				t.Fatalf("turn 3 delivery: %v", err)
++			}
++		case <-time.After(5 * time.Second):
++			t.Fatal("waiting for turn 3 delivery")
++		}
++
+ 		if !codexExec.triggerDisconnect(upstreamSessionID, &websocket.CloseError{
+ 			Code: websocket.CloseMessageTooBig,
+ 			Text: "upstream message too big",
+diff --git a/sdk/api/handlers/openai/openai_responses_websocket_test.go b/sdk/api/handlers/openai/openai_responses_websocket_test.go
+index 580f84797962d3af140d18de3b284c0bf7548fd3..55e0b2579b7dbc379f5a466cb470f6d5f5f01f98 100644
+--- a/sdk/api/handlers/openai/openai_responses_websocket_test.go
++++ b/sdk/api/handlers/openai/openai_responses_websocket_test.go
+@@ -122,6 +122,9 @@ func TestResponsesWebsocketHomeSelectedAuthCallbackPinsAndReusesFirstSelection(t
+ 	manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
+ 	manager.RegisterExecutor(executor)
+ 	registry.GetGlobalRegistry().RegisterClient("home-responses-websocket-auth", "codex", []*registry.ModelInfo{{ID: "gpt-5.4"}})
++	t.Cleanup(func() {
++		registry.GetGlobalRegistry().UnregisterClient("home-responses-websocket-auth")
++	})
+ 
+ 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
+ 	h := NewOpenAIResponsesAPIHandler(base)
+diff --git a/sdk/auth/antigravity_oauth_cancel_test.go b/sdk/auth/antigravity_oauth_cancel_test.go
+index cbcdaf4f2e91fbb57959afc76c4593ebf7fa4904..c53843246da739ef5283e3d39f7730374e427e20 100644
+--- a/sdk/auth/antigravity_oauth_cancel_test.go
++++ b/sdk/auth/antigravity_oauth_cancel_test.go
+@@ -41,7 +41,10 @@ func TestAntigravityCallbackServerDuplicateRequestDoesNotBlock(t *testing.T) {
+ 		}
+ 	}()
+ 
+-	client := &http.Client{Timeout: 500 * time.Millisecond}
++	client := &http.Client{
++		Timeout:   500 * time.Millisecond,
++		Transport: &http.Transport{DisableKeepAlives: true},
++	}
+ 	baseURL := fmt.Sprintf("http://127.0.0.1:%d/oauth-callback", port)
+ 
+ 	wrongState, errWrongState := client.Get(baseURL + "?code=unused-code&state=other-state")
+diff --git a/sdk/cliproxy/antigravity_models_timeout_test.go b/sdk/cliproxy/antigravity_models_timeout_test.go
+index fe25493e4cface30bbbc60a0ecdfedcf3080e9ae..8cb70cb626ec1b9aa0989ec3a7acf4c4e284fd8c 100644
+--- a/sdk/cliproxy/antigravity_models_timeout_test.go
++++ b/sdk/cliproxy/antigravity_models_timeout_test.go
+@@ -587,7 +587,13 @@ func TestAntigravityColdStart_RefreshesExpiredTokenUsingAuthProxy(t *testing.T)
+ 
+ 	// 3. Start auto-refresh and verify executor receives refresh with proxy_url
+ 	svc.coreManager.StartAutoRefresh(ctx, 10*time.Millisecond)
+-	defer svc.coreManager.StopAutoRefresh()
++	defer func() {
++		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer stopCancel()
++		if errStop := svc.coreManager.StopAutoRefreshContext(stopCtx); errStop != nil {
++			t.Errorf("StopAutoRefreshContext error: %v", errStop)
++		}
++	}()
+ 
+ 	// Poll until refresh is called (should be immediate since expired)
+ 	for start := time.Now(); refreshCalls.Load() == 0 && time.Since(start) < 2*time.Second; {
+diff --git a/sdk/cliproxy/auth/conductor_issue7720_test.go b/sdk/cliproxy/auth/conductor_issue7720_test.go
+index fcb479dc25d04eda427c25c1da1e4a09657d6619..aa7fd82aa1ff8c74a84b6c7b5e3edc66cb36b330 100644
+--- a/sdk/cliproxy/auth/conductor_issue7720_test.go
++++ b/sdk/cliproxy/auth/conductor_issue7720_test.go
+@@ -129,9 +129,7 @@ func TestIssue7720_RefreshBootstrapRetryPreservesCooldownOnCancel(t *testing.T)
+ 
+ // issue7720MidStreamCancelExecutor returns a stream that emits a context.Canceled error
+ // after the first payload chunk when ctx is canceled.
+-type issue7720MidStreamCancelExecutor struct {
+-	cancel context.CancelFunc
+-}
++type issue7720MidStreamCancelExecutor struct{}
+ 
+ func (*issue7720MidStreamCancelExecutor) Identifier() string { return "issue7720" }
+ 
+@@ -140,15 +138,11 @@ func (*issue7720MidStreamCancelExecutor) Execute(context.Context, *Auth, cliprox
+ }
+ 
+ func (e *issue7720MidStreamCancelExecutor) ExecuteStream(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+-	chunks := make(chan cliproxyexecutor.StreamChunk, 3)
++	chunks := make(chan cliproxyexecutor.StreamChunk, 2)
+ 	// Send a valid payload first so readStreamBootstrap succeeds and wrapStreamResult is entered
+ 	chunks <- cliproxyexecutor.StreamChunk{Payload: []byte(`{"type":"response.created"}`)}
+-	// Cancel context after bootstrap succeeds, then emit a plain cancellation error mid-stream
+-	go func() {
+-		e.cancel()
+-		chunks <- cliproxyexecutor.StreamChunk{Err: context.Canceled}
+-		close(chunks)
+-	}()
++	chunks <- cliproxyexecutor.StreamChunk{Err: context.Canceled}
++	close(chunks)
+ 	return &cliproxyexecutor.StreamResult{Chunks: chunks}, nil
+ }
+ 
+@@ -171,7 +165,7 @@ func TestIssue7720_MidStreamPlainCancelDoesNotRecordFailure(t *testing.T) {
+ 	auth := &Auth{ID: "issue7720-midstream-auth-" + uuid.NewString(), Provider: "issue7720", Status: StatusActive}
+ 	manager := NewManager(nil, nil, nil)
+ 	manager.SetRetryConfig(0, 0, 0)
+-	manager.RegisterExecutor(&issue7720MidStreamCancelExecutor{cancel: cancel})
++	manager.RegisterExecutor(&issue7720MidStreamCancelExecutor{})
+ 	registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
+ 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+ 	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+@@ -183,6 +177,7 @@ func TestIssue7720_MidStreamPlainCancelDoesNotRecordFailure(t *testing.T) {
+ 	if errStream != nil {
+ 		t.Fatalf("ExecuteStream() error = %v", errStream)
+ 	}
++	cancel()
+ 	for range streamResult.Chunks {
+ 		// drain
+ 	}
+diff --git a/sdk/cliproxy/plugin_model_refresh_test.go b/sdk/cliproxy/plugin_model_refresh_test.go
+index e162d0bb57bef3aa20c34eba24911b8068496720..947f0c4162759e16d1b64f4bfbe43ff84495f180 100644
+--- a/sdk/cliproxy/plugin_model_refresh_test.go
++++ b/sdk/cliproxy/plugin_model_refresh_test.go
+@@ -1233,7 +1233,7 @@ func TestRefreshPluginModels_StaticExecutorWithRealAuthsReplacesAndClearsAuthMod
+ 		}
+ 	}
+ 	svc.pluginModelRefreshMu.Unlock()
+-	_, errClearCanceled := svc.RefreshPluginModels(cancelClearCtx, pluginID)
++	_, errClearCanceled := svc.refreshPluginModelsOnce(cancelClearCtx, pluginID)
+ 	svc.pluginModelRefreshMu.Lock()
+ 	svc.pluginModelRefreshAfterStaticHook = nil
+ 	svc.pluginModelRefreshMu.Unlock()
+diff --git a/sdk/cliproxy/service_auth_sync_test.go b/sdk/cliproxy/service_auth_sync_test.go
+index 25bd202118e71f7b0344e0025da1b08913bfb72d..deca562b8b6ecc8af39c46a9a35aad0f1b666183 100644
+--- a/sdk/cliproxy/service_auth_sync_test.go
++++ b/sdk/cliproxy/service_auth_sync_test.go
+@@ -1046,15 +1046,8 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
+ 
+ 	bStarted := make(chan struct{})
+ 	bBlock := make(chan struct{})
+-	var started atomic.Int32
+-	modelRegistrationTaskHook = func() {
+-		if started.Add(1) == 2 {
+-			close(bStarted)
+-			<-bBlock
+-		}
+-	}
++	authB.Runtime = &uinafBlockingRuntime{started: bStarted, release: bBlock}
+ 	t.Cleanup(func() {
+-		modelRegistrationTaskHook = nil
+ 		select {
+ 		case <-bBlock:
+ 		default:

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] models-at-startup
+
+Register models before the first request. Requests during startup failed with a 400. They now work, or get a 503 with Retry-After.
+
+diff --git a/sdk/api/handlers/handlers_routing.go b/sdk/api/handlers/handlers_routing.go
+index 776c7272a8ca37e635d29666aa047cb77cce2d8b..de24d6ab415dd89b1af5869eee1645b0028c5aa9 100644
+--- a/sdk/api/handlers/handlers_routing.go
++++ b/sdk/api/handlers/handlers_routing.go
+@@ -368,6 +368,9 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
+ 
+ 	providers = RegisteredModelProviders(resolvedModelName, baseModel)
+ 
++	if errMsg := uinafModelsNotLoadedError(providers, baseModel); errMsg != nil {
++		return nil, "", errMsg
++	}
+ 	if len(providers) == 0 {
+ 		// The client asked for a model this proxy cannot route. Report it as a request
+ 		// error so streaming clients receive an actionable message instead of a
+diff --git a/sdk/cliproxy/service_lifecycle.go b/sdk/cliproxy/service_lifecycle.go
+index 751a617200d73b6c20d9ed282b0f27dea270c008..d54788e5934889f42162310e0bfcae49e7a06e50 100644
+--- a/sdk/cliproxy/service_lifecycle.go
++++ b/sdk/cliproxy/service_lifecycle.go
+@@ -103,6 +103,7 @@ func (s *Service) Run(ctx context.Context) error {
+ 			includeBaseline: true,
+ 			auths:           s.coreManager.List(),
+ 		})
++		uinafRegisterStartupModels(ctx, s)
+ 		interval := 15 * time.Minute
+ 		s.coreManager.StartAutoRefresh(ctx, interval)
+ 		log.Infof("core auth auto-refresh started (interval=%s)", interval)

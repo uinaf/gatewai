@@ -280,6 +280,25 @@ index cbcdaf4f2e91fbb57959afc76c4593ebf7fa4904..c53843246da739ef5283e3d39f773037
  	baseURL := fmt.Sprintf("http://127.0.0.1:%d/oauth-callback", port)
  
  	wrongState, errWrongState := client.Get(baseURL + "?code=unused-code&state=other-state")
+diff --git a/sdk/cliproxy/antigravity_models_timeout_test.go b/sdk/cliproxy/antigravity_models_timeout_test.go
+index fe25493e4cface30bbbc60a0ecdfedcf3080e9ae..8cb70cb626ec1b9aa0989ec3a7acf4c4e284fd8c 100644
+--- a/sdk/cliproxy/antigravity_models_timeout_test.go
++++ b/sdk/cliproxy/antigravity_models_timeout_test.go
+@@ -587,7 +587,13 @@ func TestAntigravityColdStart_RefreshesExpiredTokenUsingAuthProxy(t *testing.T)
+ 
+ 	// 3. Start auto-refresh and verify executor receives refresh with proxy_url
+ 	svc.coreManager.StartAutoRefresh(ctx, 10*time.Millisecond)
+-	defer svc.coreManager.StopAutoRefresh()
++	defer func() {
++		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer stopCancel()
++		if errStop := svc.coreManager.StopAutoRefreshContext(stopCtx); errStop != nil {
++			t.Errorf("StopAutoRefreshContext error: %v", errStop)
++		}
++	}()
+ 
+ 	// Poll until refresh is called (should be immediate since expired)
+ 	for start := time.Now(); refreshCalls.Load() == 0 && time.Since(start) < 2*time.Second; {
 diff --git a/sdk/cliproxy/plugin_model_refresh_test.go b/sdk/cliproxy/plugin_model_refresh_test.go
 index e162d0bb57bef3aa20c34eba24911b8068496720..947f0c4162759e16d1b64f4bfbe43ff84495f180 100644
 --- a/sdk/cliproxy/plugin_model_refresh_test.go

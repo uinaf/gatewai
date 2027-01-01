@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
+    # Off until the packages are approved. Publishing creates them.
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_IMAGES == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions:
@@ -45,8 +46,6 @@ jobs:
   # Only this job can write packages, so it must run no code from the repository.
   publish:
     needs: [plan, verify]
-    # Off until the packages are approved. Publishing creates them.
-    if: vars.PUBLISH_IMAGES == 'true'
     strategy:
       fail-fast: false
       matrix:

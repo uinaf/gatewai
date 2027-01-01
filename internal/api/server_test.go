@@ -2223,8 +2223,8 @@ func TestModelsWithClientVersionReturnsCodexCatalog(t *testing.T) {
 	if got := gpt55["apply_patch_tool_type"]; got != "freeform" {
 		t.Fatalf("gpt-5.5 apply_patch_tool_type = %#v, want freeform", got)
 	}
-	if got, _ := gpt55["minimal_client_version"].(string); got != "0.124.0" {
-		t.Fatalf("gpt-5.5 minimal_client_version = %#v, want 0.124.0", gpt55["minimal_client_version"])
+	if got, _ := gpt55["minimal_client_version"].(string); got != "0.144.0" {
+		t.Fatalf("gpt-5.5 minimal_client_version = %#v, want 0.144.0", gpt55["minimal_client_version"])
 	}
 	if got, _ := gpt55["max_tokens"].(float64); got != 64000 {
 		t.Fatalf("gpt-5.5 max_tokens = %v, want 64000", gpt55["max_tokens"])

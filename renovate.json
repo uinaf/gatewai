@@ -1,11 +1,22 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>uinaf/.github:renovate-config"],
+  "git-submodules": {
+    "enabled": true
+  },
   "packageRules": [
     {
       "description": "Review release notes before upgrading the console while effect/ui is unstable.",
       "matchPackageNames": ["effect", "@effect/*"],
       "automerge": false
+    },
+    {
+      "description": "Track CLIProxyAPI release tags. git-refs has no release timestamps, and upstream ships several releases a day.",
+      "matchManagers": ["git-submodules"],
+      "matchDepNames": ["cliproxyapi"],
+      "versioning": "semver",
+      "schedule": ["at any time"],
+      "minimumReleaseAge": null
     }
   ]
 }

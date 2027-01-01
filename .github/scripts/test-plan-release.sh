@@ -20,17 +20,23 @@ commit() {
     mkdir -p "$(dirname "$path")"
     echo "$RANDOM" >> "$path"
   done
-  git add .
+  git add "$@"
   git commit -qm change
 }
 expect() {
   : > "$GITHUB_OUTPUT"
   bash "$plan" > /dev/null
-  diff -u <(printf 'images=%s\nversion=8.2.0.57\n' "$1") "$GITHUB_OUTPUT"
+  diff -u <(printf 'images=%s\nversion=%s.57\n' "$1" "${2:-8.2.0}") "$GITHUB_OUTPUT"
 }
 
-echo '- CLIProxyAPI v8.2.0: [English](https://example.org)' > README.md
-commit sdk/api.go
+# A version bump, exactly as Renovate writes it.
+pin() {
+  git config -f .gitmodules submodule.cliproxyapi.branch "$1"
+  git update-index --add --cacheinfo "160000,$2,cliproxyapi"
+  git add .gitmodules
+  git commit -qm pin
+}
+pin v8.2.0 1111111111111111111111111111111111111111
 BASE=
 expect '["api","console"]'
 
@@ -40,17 +46,24 @@ case_() {
   commit "${@:2}"
   expect "$1"
 }
-case_ '[]' docs/a.md internal/README.md internal/a_test.go test/a.go .github/workflows/a.yml \
-  catalog/overlay/models.json catalog/refresh.sh internal/registry/models/models.json console/README.md console/src/a.test.ts console/tla/a.tla
+case_ '[]' README.md docs/a.md overlay/internal/a_test.go patches/0009-steady-tests.patch .github/workflows/a.yml \
+  catalog/overlay/models.json catalog/refresh.sh renovate.json console/README.md console/src/a.test.ts console/tla/a.tla
 case_ '["api"]' catalog/models/models.json
 case_ '["api"]' Dockerfile.release
-case_ '["api"]' new-directory/a.go
+case_ '["api"]' patches/0001-topic.patch
+case_ '["api"]' overlay/internal/a.go
+case_ '["api"]' deps/go.mod
+case_ '["api"]' scripts/tree.sh
+case_ '["api"]' new-directory/a
 case_ '["console"]' console/src/a.ts
 commit docs/b.md
 expect '["console"]'
-case_ '["api","console"]' go.mod console/package.json
+case_ '["api","console"]' .go-version console/package.json
 BASE=$(git rev-parse HEAD)
 GITHUB_EVENT_NAME=workflow_dispatch expect '["api","console"]'
+pin v8.3.1 2222222222222222222222222222222222222222
+expect '["api"]' 8.3.1
 
-: > README.md
+git rm -q --cached cliproxyapi
+rm .gitmodules
 if bash "$plan" 2> /dev/null; then echo "released without a version" >&2; exit 1; fi

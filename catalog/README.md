@@ -3,9 +3,8 @@
 The released gateway serves the models in [`models/`](models/).
 Those files are generated: [upstream's models](https://github.com/router-for-me/models)
 plus our [overlay](overlay/). Upstream wins when both have a model.
-[Verify](../.github/workflows/verify.yml) embeds them in the image. Leave
-[`internal/registry/models/`](../internal/registry/models) as upstream ships it, because
-upstream's tests expect it. After a change here, rebuild and commit both:
+[Verify](../.github/workflows/verify.yml) embeds them in the image. Upstream's
+own tests run against upstream's models. After a change here, rebuild and commit both:
 
 ```sh
 bash catalog/refresh.sh

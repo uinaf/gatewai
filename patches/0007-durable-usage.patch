@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] durable-usage
+
+Keep usage records until the console confirms them. GATEWAI_USAGE_DB names the queue file. Without it, upstream's queue stays.
+
+diff --git a/internal/api/handlers/management/usage.go b/internal/api/handlers/management/usage.go
+index ae088ed9c3ca915732bf3f226e0f9d59d0139e8a..cde269db8aad75829129707fb7ec67487407d2b6 100644
+--- a/internal/api/handlers/management/usage.go
++++ b/internal/api/handlers/management/usage.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/MoeForge/moego/json"
+ 	"github.com/gin-gonic/gin"
++	"github.com/google/uuid"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
+ )
+ 
+@@ -33,6 +34,28 @@ func (h *Handler) GetUsageQueue(c *gin.Context) {
+ 		return
+ 	}
+ 
++	if redisqueue.Durable != nil {
++		if c.GetHeader("X-Gatewai-Delivery") != "1" {
++			c.AbortWithStatus(http.StatusConflict)
++			return
++		}
++		c.Header("Cache-Control", "no-store")
++		batch := redisqueue.Durable.Read(count)
++		body, err := json.Marshal(batch)
++		// Marshal validates raw records. Keep malformed bytes out of the response.
++		if err != nil && batch.Queue != nil {
++			batch.Queue.Blocked = true
++			batch.StorageError = true
++			batch.Records = batch.Records[:0]
++			body, err = json.Marshal(batch)
++		}
++		if err != nil {
++			c.AbortWithStatus(http.StatusInternalServerError)
++			return
++		}
++		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
++		return
++	}
+ 	items := redisqueue.PopOldest(count)
+ 	records := make([]usageQueueRecord, 0, len(items))
+ 	for _, item := range items {
+@@ -42,6 +65,24 @@ func (h *Handler) GetUsageQueue(c *gin.Context) {
+ 	c.JSON(http.StatusOK, records)
+ }
+ 
++func (h *Handler) AckUsageQueue(c *gin.Context) {
++	if redisqueue.Durable == nil {
++		c.AbortWithStatus(http.StatusConflict)
++		return
++	}
++	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32768)
++	var ids []uuid.UUID
++	if c.ShouldBindJSON(&ids) != nil || len(ids) == 0 || len(ids) > 500 {
++		c.AbortWithStatus(http.StatusBadRequest)
++		return
++	}
++	if redisqueue.Durable.Ack(ids) != nil {
++		c.AbortWithStatus(http.StatusServiceUnavailable)
++		return
++	}
++	c.JSON(http.StatusOK, gin.H{"acknowledged": true})
++}
++
+ func parseUsageQueueCount(value string) (int, error) {
+ 	value = strings.TrimSpace(value)
+ 	if value == "" {
+diff --git a/internal/api/server_management_v8.go b/internal/api/server_management_v8.go
+index cf3a991f3c983256b9934cd3d29cba3563c62ccd..305c50c6e49d9430eaf023149c697522d7a712f6 100644
+--- a/internal/api/server_management_v8.go
++++ b/internal/api/server_management_v8.go
+@@ -53,6 +53,7 @@ func (s *Server) registerManagementV8Routes() {
+ 	v8.GET("/observability/logs/requests/:id", s.mgmt.GetRequestLogByID)
+ 	v8.GET("/observability/usage/api-keys", s.mgmt.GetAPIKeyUsage)
+ 	v8.GET("/observability/usage/queue", s.mgmt.GetUsageQueue)
++	v8.POST("/observability/usage/queue/ack", s.mgmt.AckUsageQueue)
+ 	v8.GET("/observability/requests/in-flight", s.mgmt.GetInFlightRequests)
+ 
+ 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
+diff --git a/internal/redisqueue/plugin.go b/internal/redisqueue/plugin.go
+index 620f9b94fd833320e755d1664d19330cbd866d50..3e5131b62b8a0751d57a1899de2e1c014fcd12c9 100644
+--- a/internal/redisqueue/plugin.go
++++ b/internal/redisqueue/plugin.go
+@@ -17,10 +17,10 @@ func init() {
+ 	coreusage.DefaultManager().SetQueueSink(&usageQueuePlugin{})
+ }
+ 
+-type usageQueuePlugin struct{}
++type usageQueuePlugin struct{ synchronous bool }
+ 
+ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Record) {
+-	if p == nil {
++	if p == nil || p.synchronous != (Durable != nil) {
+ 		return
+ 	}
+ 	selectionID := strings.TrimSpace(record.SelectionID)
+@@ -167,6 +167,10 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
+ 		ResponseHeaders:  record.ResponseHeaders,
+ 	}
+ 
++	if Durable != nil {
++		Durable.publish(detail, usageDetail.TokenBreakdown, provider, modelName, reasoningEffort, serviceTier, apiKey)
++		return
++	}
+ 	payload, err := json.Marshal(queuedUsageDetail{
+ 		requestDetail:         detail,
+ 		AccountingVersion:     coreusage.TokenAccountingSchemaVersion,
+diff --git a/sdk/cliproxy/usage/manager.go b/sdk/cliproxy/usage/manager.go
+index 27b7c45eafb58aec98c0e0c4c3f76e7a0ec888b5..e9cbbbf630a30d40b4a9788dad91a2dd9e5bbd66 100644
+--- a/sdk/cliproxy/usage/manager.go
++++ b/sdk/cliproxy/usage/manager.go
+@@ -648,6 +648,8 @@ var closedDoneCh = func() chan struct{} {
+ 
+ // Manager maintains a queue of usage records and delivers them to registered plugins.
+ type Manager struct {
++	BeforeDispatch Plugin
++
+ 	mu         sync.Mutex
+ 	cond       *sync.Cond
+ 	queue      []queueItem
+@@ -839,6 +841,9 @@ func (m *Manager) Publish(ctx context.Context, record Record) {
+ 		}
+ 	}
+ 	ctx = WithCapturedIdentity(ctx, record.APIKey, record.AccessProvider, record.IsNativeKey)
++	if m.BeforeDispatch != nil && !record.Fail.StateOnly {
++		safeInvoke(m.BeforeDispatch, ctx, record)
++	}
+ 	if record.Detail.Measurements != nil {
+ 		record.Detail.Measurements = MeasurementsPtr(record.Detail.MeasurementSlice())
+ 	}

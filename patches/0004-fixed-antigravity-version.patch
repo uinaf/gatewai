@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] fixed-antigravity-version
+
+Never fetch the Antigravity version. The gateway reports the built-in version and makes no call for it.
+
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index de7f21ed22fad5ea124777ae28b02b5f7be5ae38..1f2b34d90f350fa7e09dc243ce454f90b9ff3ed6 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -27,6 +27,7 @@ import (
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/homeplugins"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/managementasset"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+@@ -69,6 +70,7 @@ func shouldEnableExampleAPIKeySafeMode(cfg *config.Config, commandMode, tuiMode,
+ // It parses command-line flags, loads configuration, and starts the appropriate
+ // service based on the provided flags (login, codex-login, or server mode).
+ func main() {
++	misc.DisableAntigravityVersionFetch()
+ 	os.Exit(run())
+ }
+ 
+diff --git a/internal/misc/antigravity_version.go b/internal/misc/antigravity_version.go
+index 5cce90af47ba2ad0bbadc663dd48b26843a9fc73..f762ff76817c1afcd8cfb3de9ef18844f34adc69 100644
+--- a/internal/misc/antigravity_version.go
++++ b/internal/misc/antigravity_version.go
+@@ -97,6 +97,10 @@ func StartAntigravityVersionUpdaterWithProxyProvider(ctx context.Context, proxyP
+ }
+ 
+ func startAntigravityVersionUpdater(ctx context.Context, proxyURL string, proxyProvider func() string, replaceActive bool) {
++	if uinafNoAntigravityVersionFetch {
++		log.Info("antigravity version refresh disabled; reporting the fallback version")
++		return
++	}
+ 	if ctx == nil {
+ 		ctx = context.Background()
+ 	}

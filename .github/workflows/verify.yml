@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The console job runs the full go vet.
-  GOFLAGS: -vet=off
+  # Allocation tests run a benchmark for one second each by default. They need far less.
+  GOFLAGS: -vet=off -benchtime=50ms
 
 # Naming bash turns on pipefail, so a failed `go list` fails its step.
 defaults:
@@ -28,43 +28,12 @@ defaults:
     shell: bash
 
 jobs:
-  # A change to a core package rebuilds almost every test. One machine needs five minutes for that.
-  go:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The executor package takes as long as all the others together.
-        packages: [executor, others]
+  # The branch rule requires a job with this name.
+  verify:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: .go-version
-          cache: false
-      - &go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            /home/runner/go/pkg/mod
-            /home/runner/.cache/go-build
-          key: setup-go-Linux-arm64-${{ github.run_id }}
-          restore-keys: setup-go-Linux-arm64-
-      - parallel:
-          - if: matrix.packages == 'executor'
-            run: go test ./internal/runtime/executor -run Codex
-          - if: matrix.packages == 'executor'
-            run: go test ./internal/runtime/executor -skip Codex
-          - if: matrix.packages == 'others'
-            run: go list ./... | grep -v '/internal/runtime/executor$' | xargs go test
-
-  console:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
+      # The submodule comes later, so the scan reads only our own files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -74,53 +43,81 @@ jobs:
           version=$(sed -nE 's/^FROM .*node:([0-9.]+)-.*/\1/p' console/Dockerfile | sort -u)
           test -n "$version"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ steps.node.outputs.version }}
-          package-manager-cache: false
-      - run: bash .github/scripts/test-sync-upstream.sh
-      - run: bash .github/scripts/test-plan-release.sh
-      - run: node --test catalog/*.test.mjs
-      # The web tests time out when other work shares the machine, even unpacking the Go cache.
-      - name: Verify the web UI
-        working-directory: console
-        run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile
-          pnpm run verify
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: .go-version
-          cache: false
-      - *go-cache
-      # The Go jobs test upstream's catalog. The image gets ours.
-      - name: Embed the released model catalog
-        run: |
-          cp catalog/models/*.json internal/registry/models/
-          go test ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'
       - parallel:
-          - run: go vet ./...
-          - name: Verify usage delivery and build the API image
+          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+            with:
+              node-version: ${{ steps.node.outputs.version }}
+              package-manager-cache: false
+          - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+            with:
+              go-version-file: .go-version
+              cache: false
+          - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                /home/runner/go/pkg/mod
+                /home/runner/.cache/go-build
+              key: go-${{ hashFiles('.go-version') }}-${{ github.run_id }}
+              restore-keys: go-${{ hashFiles('.go-version') }}-
+          - uses: uinaf/.github/.github/actions/scan@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
+          - run: bash .github/scripts/test-plan-release.sh
+      - name: Apply our patches to CLIProxyAPI
+        run: |
+          git submodule update --init --depth 1
+          scripts/tree.sh
+      - parallel:
+          - run: node --test catalog/*.test.mjs
+          - name: Verify the web UI
             working-directory: console
-            env:
-              VERSION: ${{ inputs.version || 'dev' }}
-            run: |
-              mkdir "$RUNNER_TEMP/api"
-              CGO_ENABLED=0 go build -C .. -trimpath -buildvcs=false \
-                -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
-                -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
-              # The gateway must survive a lost acknowledgement.
-              node scripts/management.integration.ts "$RUNNER_TEMP/api/CLIProxyAPI"
-              cp ../config.example.yaml "$RUNNER_TEMP/api/"
-              docker build --tag gatewai-api:ci --file ../Dockerfile.release "$RUNNER_TEMP/api"
-              # -v prints the version, then fails as an unknown flag.
-              out=$(docker run --rm gatewai-api:ci ./CLIProxyAPI -v 2>&1 || true)
-              grep -F "Version: $VERSION, Commit: $GITHUB_SHA" <<< "$out"
-          - name: Smoke test the console image
+            run: | # zizmor: ignore[adhoc-packages] package.json pins this version
+              npm install --global "$(node -p 'require("./package.json").packageManager')"
+              pnpm install --frozen-lockfile
+              pnpm run verify
+          - name: Build and smoke test the console image
             working-directory: console
             run: |
               docker build --tag gatewai-console:ci .
               node scripts/smoke.ts gatewai-console:ci
+          - name: Build the API binary
+            working-directory: tree
+            env:
+              VERSION: ${{ inputs.version || 'dev' }}
+            run: |
+              mkdir "$RUNNER_TEMP/api"
+              CGO_ENABLED=0 go build -overlay ../release.json -trimpath -buildvcs=false \
+                -ldflags "-s -w -X main.Version=$VERSION -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%FT%TZ)" \
+                -o "$RUNNER_TEMP/api/CLIProxyAPI" ./cmd/server
+              cp config.example.yaml "$RUNNER_TEMP/api/"
+          # The suite job tests everything before a release.
+          - name: Test every package we touch
+            if: ${{ !inputs.version }}
+            run: |
+              packages=$(scripts/tree.sh packages)
+              cd tree
+              xargs go test <<< "$packages"
+      - parallel:
+          - name: Check the released model catalog
+            working-directory: tree
+            run: go test -overlay ../release.json ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'
+          - name: Check that no usage record is lost
+            working-directory: console
+            run: node scripts/management.integration.ts "$RUNNER_TEMP/api/CLIProxyAPI"
+          - name: Build the API image
+            env:
+              VERSION: ${{ inputs.version || 'dev' }}
+            run: |
+              docker build --tag gatewai-api:ci --file Dockerfile.release "$RUNNER_TEMP/api"
+              # -v prints the version, then fails as an unknown flag.
+              out=$(docker run --rm gatewai-api:ci ./CLIProxyAPI -v 2>&1 || true)
+              grep -F "Version: $VERSION, Commit: $GITHUB_SHA" <<< "$out"
+      - &sums
+        name: Require a committed checksum for every dependency
+        run: |
+          # Go writes what the go.sum files lack to go.work.sum.
+          if grep -v '/go.mod ' go.work.sum; then
+            echo "::error::deps/go.sum lacks these. Run 'go mod tidy' in deps/."
+            exit 1
+          fi
       - name: Save the tested images
         if: inputs.version
         run: |
@@ -136,15 +133,33 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The branch rule and the upstream sync both require a job with this name.
-  verify:
-    needs: [go, console]
-    if: always()
+  # Upstream's whole suite and ours. It also fills the Go cache that pull requests start from.
+  suite:
+    if: inputs.version
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
-      - name: Require the Go and console jobs
-        env:
-          GO: ${{ needs.go.result }}
-          CONSOLE: ${{ needs.console.result }}
-        run: test "$GO" = success && test "$CONSOLE" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: go-${{ hashFiles('.go-version') }}-${{ github.run_id }}
+          restore-keys: go-${{ hashFiles('.go-version') }}-
+      - run: scripts/tree.sh
+      - working-directory: tree
+        run: go vet ./...
+      - working-directory: tree
+        run: go test ./...
+      # Nothing uses this binary. Pull requests reuse its compiled packages.
+      - working-directory: tree
+        run: CGO_ENABLED=0 go build -overlay ../release.json -trimpath -buildvcs=false -o /dev/null ./cmd/server
+      - *sums

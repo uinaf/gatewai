@@ -1,7 +1,7 @@
 name: Release
 
-# A push to main or a person starts this. Verify tests the commit and builds both
-# images, then publish pushes those same images. Nothing here deploys.
+# A push to main or a person starts this. Verify runs every test on the commit and
+# builds both images, then publish pushes those same images. Nothing here deploys.
 on:
   push:
     branches: [main]

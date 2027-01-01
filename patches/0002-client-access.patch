@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: uinaf <gatewai@localhost>
+Date: Fri, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] client-access
+
+Limit each client to its own models and providers. GATEWAI_CLIENT_PROVIDERS names what a key may use. Codex and Grok list only their own models.
+
+diff --git a/internal/api/server_routes.go b/internal/api/server_routes.go
+index cc382f1fbfd0e05bb1a17f0b882d1f9d7df13177..a7ef36b4c87f2faecb655b81df21248f58ca4a39 100644
+--- a/internal/api/server_routes.go
++++ b/internal/api/server_routes.go
+@@ -758,7 +758,13 @@ func (s *Server) handleGrokModels(c *gin.Context) {
+ 		}
+ 		models = grokModelsFromHomeEntries(entries)
+ 	} else {
+-		models = grokModelsFromRegistryInfos(registry.GetGlobalRegistry().GetAvailableModelInfos())
++		infos := make([]*registry.ModelInfo, 0)
++		for _, info := range registry.GetGlobalRegistry().GetAvailableModelInfos() {
++			if info != nil && registry.UinafVisibleTo("xai", info.OwnedBy) && handlers.UinafKeyAllowsModel(c, info.ID) {
++				infos = append(infos, info)
++			}
++		}
++		models = grokModelsFromRegistryInfos(infos)
+ 	}
+ 	s.writeModelListResponse(c, "openai", grokbuild.BuildResponse(models))
+ }
+diff --git a/sdk/api/handlers/claude/code_handlers.go b/sdk/api/handlers/claude/code_handlers.go
+index 296f8c76a35356f07fe2a2cd7eb617b3c22e7f1a..524b28514461068e86183a66d890f366eda586b2 100644
+--- a/sdk/api/handlers/claude/code_handlers.go
++++ b/sdk/api/handlers/claude/code_handlers.go
+@@ -161,7 +161,7 @@ func rewriteClaudeDDModelInBody(rawJSON []byte) []byte {
+ func (h *ClaudeCodeAPIHandler) ClaudeModels(c *gin.Context) {
+ 	cfg := h.CurrentConfig()
+ 	disableCloaking := cfg != nil && cfg.ClaudeCode.DisableCloakingModelList
+-	h.WriteModelListResponse(c, h.HandlerType(), claudemodels.BuildResponse(h.Models(), disableCloaking))
++	h.WriteModelListResponse(c, h.HandlerType(), claudemodels.BuildResponse(handlers.UinafFilterModels(c, h.Models(), "id"), disableCloaking))
+ }
+ 
+ // handleNonStreamingResponse handles non-streaming content generation requests for Claude models.
+diff --git a/sdk/api/handlers/gemini/gemini_handlers.go b/sdk/api/handlers/gemini/gemini_handlers.go
+index c4ffb3a8b130ecb98384a8ce3f4722bc03ad8c41..7bd2dadc24c3426accd28622a97ab96d3b4adb98 100644
+--- a/sdk/api/handlers/gemini/gemini_handlers.go
++++ b/sdk/api/handlers/gemini/gemini_handlers.go
+@@ -56,7 +56,7 @@ func (h *GeminiAPIHandler) Models() []map[string]any {
+ // GeminiModels handles the Gemini models listing endpoint.
+ // It returns a JSON response containing available Gemini models and their specifications.
+ func (h *GeminiAPIHandler) GeminiModels(c *gin.Context) {
+-	rawModels := h.Models()
++	rawModels := handlers.UinafFilterModels(c, h.Models(), "name")
+ 	normalizedModels := make([]map[string]any, 0, len(rawModels))
+ 	defaultMethods := []string{"generateContent"}
+ 	for _, model := range rawModels {
+@@ -103,7 +103,7 @@ func (h *GeminiAPIHandler) GeminiGetHandler(c *gin.Context) {
+ 	action := strings.TrimPrefix(request.Action, "/")
+ 
+ 	// Get dynamic models from the global registry and find the matching one
+-	availableModels := h.Models()
++	availableModels := handlers.UinafFilterModels(c, h.Models(), "name")
+ 	var targetModel map[string]any
+ 
+ 	for _, model := range availableModels {
+diff --git a/sdk/api/handlers/handlers_execution.go b/sdk/api/handlers/handlers_execution.go
+index ab58eab1797b4d19e7e1f8af75aeb6ab0734f823..335374795f0d20324d51b44cd52b29d844fd132e 100644
+--- a/sdk/api/handlers/handlers_execution.go
++++ b/sdk/api/handlers/handlers_execution.go
+@@ -71,13 +71,11 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
+ 	normalizedModel := modelName
+ 	if decisions {
+ 		providers, errMsg = h.decisionsModelProviders(modelName, execOptions.ForcedProvider)
+-	} else {
+-		providers, normalizedModel, errMsg = h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+ 		if errMsg == nil {
+-			providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
+-			explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
+-			providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
++			providers, errMsg = uinafAllowedProviders(ctx, normalizedModel, providers)
+ 		}
++	} else {
++		providers, normalizedModel, errMsg = h.uinafExecutionProviders(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
+ 	}
+ 	if errMsg != nil {
+ 		return nil, nil, errMsg
+@@ -175,11 +173,10 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
+ 	if routeDecision.ExecutorPluginID != "" {
+ 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
+ 	}
+-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions, ctx)
++	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, handlerType, modelName, routeDecision, execOptions)
+ 	if errMsg != nil {
+ 		return nil, nil, errMsg
+ 	}
+-	providers = adjustExecutionProvidersForEntryProtocol(handlerType, providers)
+ 	reqMeta := requestExecutionMetadata(ctx)
+ 	if execOptions.Path != "" {
+ 		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path
+diff --git a/sdk/api/handlers/handlers_stream.go b/sdk/api/handlers/handlers_stream.go
+index 8e530d5bc0a2d752d6bc99c9496e62dde8b3d48a..b2fbca5e3e1ef108efd8b85e4b3d4d7d832f08a3 100644
+--- a/sdk/api/handlers/handlers_stream.go
++++ b/sdk/api/handlers/handlers_stream.go
+@@ -8,7 +8,6 @@ import (
+ 	"maps"
+ 	"net/http"
+ 	"net/url"
+-	"strings"
+ 
+ 	"github.com/MoeForge/moego/json"
+ 	"github.com/gin-gonic/gin"
+@@ -107,11 +106,10 @@ func (h *BaseAPIHandler) ResolveExecutionPoolTarget(ctx context.Context, handler
+ 	if routeDecision.ExecutorPluginID != "" {
+ 		return ExecutionPoolTarget{}, false
+ 	}
+-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions, ctx)
++	providers, normalizedModel, errMsg := h.uinafClientExecutionPool(ctx, handlerType, modelName, routeDecision, execOptions)
+ 	if errMsg != nil {
+ 		return ExecutionPoolTarget{}, false
+ 	}
+-	providers = adjustExecutionProvidersForEntryProtocol(handlerType, providers)
+ 	reqMeta := requestExecutionMetadata(ctx)
+ 	delete(reqMeta, coreexecutor.PinnedAuthMetadataKey)
+ 	delete(reqMeta, coreexecutor.ExcludedAuthIDsMetadataKey)
+@@ -526,16 +524,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 	if routeDecision.ExecutorPluginID != "" {
+ 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
+ 	}
+-	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions, ctx)
+-	if errMsg != nil {
+-		errChan := make(chan *interfaces.ErrorMessage, 1)
+-		errChan <- errMsg
+-		close(errChan)
+-		return nil, nil, errChan
+-	}
+-	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
+-	explicitProvider := strings.TrimSpace(execOptions.ForcedProvider) != "" || strings.TrimSpace(routeDecision.Provider) != ""
+-	providers, errMsg = filterExecutionProvidersForOpenAIImage(entryProtocol, normalizedModel, originalRequestedModel, providers, explicitProvider)
++	providers, normalizedModel, errMsg := h.uinafExecutionProviders(ctx, entryProtocol, modelName, allowImageModel, routeDecision, execOptions)
+ 	if errMsg != nil {
+ 		errChan := make(chan *interfaces.ErrorMessage, 1)
+ 		errChan <- errMsg
+diff --git a/sdk/api/handlers/openai/codex_client_models.go b/sdk/api/handlers/openai/codex_client_models.go
+index 2b2e21859e353d6c9e12738843fd8f5c7aa91e1d..c18885aa872e348c2561ca344567496536527e15 100644
+--- a/sdk/api/handlers/openai/codex_client_models.go
++++ b/sdk/api/handlers/openai/codex_client_models.go
+@@ -26,7 +26,32 @@ func (h *OpenAIAPIHandler) codexClientModelsResponse(clientVersion ...string) ma
+ 		toolSearchCapabilityForModel = h.SupportsNativeToolSearchModel
+ 	}
+ 	modelRegistry := registry.GetGlobalRegistry()
+-	return codexmodels.BuildResponseForClientWithToolCapabilities(h.Models(), modelRegistry.GetModelProviders, modelRegistry.GetResponsesWebSearchCapability, applyPatchCapabilityForModel, toolSearchCapabilityForModel, optimizeMultiAgentV2, version)
++	models := h.Models()
++	response := codexmodels.BuildResponseForClientWithToolCapabilities(models, modelRegistry.GetModelProviders, modelRegistry.GetResponsesWebSearchCapability, applyPatchCapabilityForModel, toolSearchCapabilityForModel, optimizeMultiAgentV2, version)
++	return uinafScopeCodexPicker(response, models)
++}
++
++// uinafScopeCodexPicker drops picker entries owned by other coding-agent
++// vendors. Hidden entries are image and video tools and stay.
++func uinafScopeCodexPicker(response map[string]any, models []map[string]any) map[string]any {
++	owners := make(map[string]string, len(models))
++	for _, model := range models {
++		id, _ := model["id"].(string)
++		owners[id], _ = model["owned_by"].(string)
++	}
++	entries, ok := response["models"].([]map[string]any)
++	if !ok {
++		return response
++	}
++	kept := make([]map[string]any, 0, len(entries))
++	for _, entry := range entries {
++		slug, _ := entry["slug"].(string)
++		if visibility, _ := entry["visibility"].(string); visibility == "hide" || registry.UinafVisibleTo("openai", owners[slug]) {
++			kept = append(kept, entry)
++		}
++	}
++	response["models"] = kept
++	return response
+ }
+ 
+ // CodexClientModelsResponse builds a Codex client model response.
+diff --git a/sdk/api/handlers/openai/openai_handlers.go b/sdk/api/handlers/openai/openai_handlers.go
+index 98c6719a2b510b388c968a9306bcbea4326b0629..0e0b61ff3894f2584be54fa1db4971951e72c8ba 100644
+--- a/sdk/api/handlers/openai/openai_handlers.go
++++ b/sdk/api/handlers/openai/openai_handlers.go
+@@ -66,6 +66,9 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
+ 	if _, ok := c.Request.URL.Query()["client_version"]; ok {
+ 		clientVersion := c.Query("client_version")
+ 		catalog := h.codexClientModelsResponse(clientVersion)
++		if entries, ok := catalog["models"].([]map[string]any); ok {
++			catalog["models"] = handlers.UinafFilterModels(c, entries, "slug")
++		}
+ 		h.ApplyDecisionsModelCapabilities(c, catalog, nil)
+ 		body, errMarshal := codexmodels.MarshalCompact(catalog)
+ 		if errMarshal != nil {
+@@ -82,7 +85,7 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
+ 	}
+ 
+ 	// Get all available models
+-	allModels := h.Models()
++	allModels := handlers.UinafFilterModels(c, h.Models(), "id")
+ 
+ 	// Filter to only include the 4 required fields: id, object, created, owned_by
+ 	filteredModels := make([]map[string]any, len(allModels))
+diff --git a/sdk/api/handlers/openai/openai_responses_websocket_forward.go b/sdk/api/handlers/openai/openai_responses_websocket_forward.go
+index 5787797a93d4756496100f46ba266ed15be48193..d4cffc05240c9a4a01ced9ce0f3c9d0f6b57eb36 100644
+--- a/sdk/api/handlers/openai/openai_responses_websocket_forward.go
++++ b/sdk/api/handlers/openai/openai_responses_websocket_forward.go
+@@ -560,7 +560,8 @@ func shouldExposeResponsesUpstreamError(errMsg *interfaces.ErrorMessage) bool {
+ 	}
+ 	if coreauth.IsTerminalAuthError(errMsg.Error) ||
+ 		coreauth.IsExplicitSchedulerRejection(errMsg.Error) ||
+-		isResponsesWebsocketTOSViolationError(errMsg) {
++		isResponsesWebsocketTOSViolationError(errMsg) ||
++		handlers.IsUinafModelNotAllowed(errMsg.Error) {
+ 		return true
+ 	}
+ 	status := responsesWebsocketErrorStatus(errMsg)

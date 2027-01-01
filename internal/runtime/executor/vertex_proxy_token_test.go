@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,21 +63,27 @@ func TestVertexAccessTokenUsesCredentialProxyNotRequestProxy(t *testing.T) {
 	}
 }
 
-func testVertexServiceAccountJSON(t *testing.T, tokenURI string) []byte {
-	t.Helper()
+// vertexTestServiceAccountPEM generates the RSA key once per test binary.
+// Generating a 2048-bit key per call dominated the Vertex service-account tests.
+var vertexTestServiceAccountPEM = sync.OnceValue(func() string {
 	key, errKey := rsa.GenerateKey(rand.Reader, 2048)
 	if errKey != nil {
-		t.Fatalf("generate key: %v", errKey)
+		panic(errKey)
 	}
 	pkcs8, errMarshal := x509.MarshalPKCS8PrivateKey(key)
 	if errMarshal != nil {
-		t.Fatalf("marshal key: %v", errMarshal)
+		panic(errMarshal)
 	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+})
+
+func testVertexServiceAccountJSON(t *testing.T, tokenURI string) []byte {
+	t.Helper()
 	raw, errJSON := json.Marshal(map[string]any{
 		"type":           "service_account",
 		"project_id":     "proxy-test",
 		"private_key_id": "kid",
-		"private_key":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})),
+		"private_key":    vertexTestServiceAccountPEM(),
 		"client_email":   "proxy-test@proxy-test.iam.gserviceaccount.com",
 		"token_uri":      tokenURI,
 	})

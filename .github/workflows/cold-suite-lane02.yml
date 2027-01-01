@@ -1,0 +1,155 @@
+name: cold suite lane 02
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  # Same as the suite job in verify.yml.
+  GOFLAGS: -vet=off -benchtime=50ms
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cold:
+    name: cold suite (${{ matrix.run }})
+    if: github.head_ref == 'ci/lane02-suite' && github.base_ref == 'ci/patch-layout'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Empty Go caches
+        run: |
+          go clean -cache -testcache
+          rm -rf "$(go env GOMODCACHE)"/* 2>/dev/null || true
+      - name: Run suite job commands cold
+        run: |
+          set +e
+          start=$(date +%s)
+          scripts/tree.sh > /tmp/tree.log 2>&1
+          tree_code=$?
+          vet_code=99
+          test_code=99
+          build_code=99
+          sums_code=99
+          if [ -d tree ]; then
+            cd tree
+            go vet ./... > /tmp/vet.log 2>&1
+            vet_code=$?
+            go test -json ./... > /tmp/test.json 2>&1
+            test_code=$?
+            CGO_ENABLED=0 go build -overlay ../release.json -trimpath -buildvcs=false -o /dev/null ./cmd/server > /tmp/build.log 2>&1
+            build_code=$?
+            (if grep -v '/go.mod ' go.work.sum; then exit 1; fi) > /tmp/sums.log 2>&1
+            sums_code=$?
+          fi
+          elapsed=$(( $(date +%s) - start ))
+          echo "tree=$tree_code vet=$vet_code test=$test_code build=$build_code sums=$sums_code elapsed=${elapsed}s" | tee /tmp/run-summary.txt
+          python3 - <<'PY'
+          import collections, json, os
+          tests = collections.defaultdict(lambda: {"status": None, "elapsed": 0.0, "output": []})
+          pkg_status = {}
+          pkg_output = collections.defaultdict(list)
+          build_output = collections.defaultdict(list)
+          if os.path.exists("/tmp/test.json"):
+              with open("/tmp/test.json", errors="replace") as fh:
+                  for raw in fh:
+                      line = raw.rstrip("\n")
+                      try:
+                          ev = json.loads(line)
+                      except Exception:
+                          build_output["<non-json>"].append(line)
+                          continue
+                      act = ev.get("Action")
+                      pkg = ev.get("Package") or ev.get("ImportPath") or ""
+                      test = ev.get("Test")
+                      if act == "output" and "Output" in ev:
+                          out = ev["Output"]
+                          if test:
+                              tests[(pkg, test)]["output"].append(out)
+                          elif pkg:
+                              pkg_output[pkg].append(out)
+                      elif act in ("build-output", "build-fail") and "Output" in ev:
+                          build_output[pkg].append(ev["Output"])
+                      elif act in ("pass", "fail", "skip") and test:
+                          tests[(pkg, test)]["status"] = act
+                          tests[(pkg, test)]["elapsed"] = ev.get("Elapsed", 0.0)
+                      elif act in ("pass", "fail", "skip") and pkg:
+                          pkg_status[pkg] = act
+          failed_tests = sorted(k for k, v in tests.items() if v["status"] == "fail")
+          failed_pkgs = sorted(k for k, v in pkg_status.items() if v == "fail")
+          passed_pkgs = sum(1 for v in pkg_status.values() if v == "pass")
+          lines = []
+          lines.append(f"failed packages: {len(failed_pkgs)} passed packages: {passed_pkgs}")
+          lines.append(f"failed packages: {failed_pkgs}")
+          lines.append(f"failed tests ({len(failed_tests)}): {[t for _, t in failed_tests]}")
+          for pkg, test in failed_tests:
+              info = tests[(pkg, test)]
+              lines.append("")
+              lines.append(f"===== FAIL {pkg} {test} elapsed={info['elapsed']} =====")
+              lines.extend(info["output"])
+              for (p2, t2), info2 in sorted(tests.items()):
+                  if p2 == pkg and t2.startswith(test + "/"):
+                      lines.append(f"----- subtest {t2} -----")
+                      lines.extend(info2["output"])
+          for pkg in failed_pkgs:
+              lines.append("")
+              lines.append(f"===== FAIL PACKAGE {pkg} =====")
+              lines.extend(pkg_output.get(pkg, []))
+              lines.extend(build_output.get(pkg, []))
+          for pkg, out in sorted(build_output.items()):
+              if pkg in failed_pkgs or pkg == "<non-json>":
+                  continue
+              lines.append("")
+              lines.append(f"===== BUILD OUTPUT {pkg} =====")
+              lines.extend(out)
+          if build_output.get("<non-json>"):
+              lines.append("")
+              lines.append("===== NON-JSON OUTPUT =====")
+              lines.extend(build_output["<non-json>"])
+          for name in ("tree", "vet", "build", "sums"):
+              path = f"/tmp/{name}.log"
+              code = {"tree": "tree_code", "vet": "vet_code", "build": "build_code", "sums": "sums_code"}[name]
+              if os.path.exists(path):
+                  body = open(path, errors="replace").read()
+                  if body.strip():
+                      lines.append("")
+                      lines.append(f"===== {name.upper()} OUTPUT =====")
+                      lines.append(body)
+          text = "\n".join(lines) + "\n"
+          with open("/tmp/failed-tests.txt", "w") as fh:
+              fh.write(text)
+          print(text[:20000])
+          PY
+          if [ $tree_code -ne 0 ] || [ $vet_code -ne 0 ] || [ $test_code -ne 0 ] || [ $build_code -ne 0 ] || [ $sums_code -ne 0 ]; then exit 1; fi
+      - name: Keep failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cold-suite-${{ github.run_id }}-${{ matrix.run }}
+          path: |
+            /tmp/failed-tests.txt
+            /tmp/run-summary.txt
+            /tmp/vet.log
+            /tmp/build.log
+            /tmp/sums.log
+            /tmp/tree.log
+          if-no-files-found: ignore
+          retention-days: 7

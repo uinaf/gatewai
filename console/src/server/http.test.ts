@@ -1,5 +1,3 @@
-import { join } from "node:path";
-
 import { ConfigProvider, Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi } from "effect/http-api";
@@ -9,7 +7,6 @@ import { SameOrigin, ViewsApi } from "#/domain/api";
 import { Database } from "#/server/database";
 import { ApiRoutes } from "#/server/http";
 import { ManagementApi } from "#/server/management/api";
-import { tempDir } from "#/server/temp-dir";
 
 const resets: Array<string> = [];
 
@@ -23,7 +20,7 @@ const server = () =>
 						Layer.provide(
 							ConfigProvider.layer(
 								ConfigProvider.fromUnknown({
-									GATEWAI_DB_PATH: join(tempDir("gatewai-console-"), "test.sqlite"),
+									GATEWAI_DB_PATH: ":memory:",
 								}),
 							),
 						),

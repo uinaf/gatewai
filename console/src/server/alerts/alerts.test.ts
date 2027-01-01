@@ -180,6 +180,7 @@ const testEnv = (options: {
 	readonly rules: ReadonlyArray<unknown>;
 	readonly telegram?: boolean;
 	readonly status?: (post: Post) => number | "unreachable";
+	readonly persistent?: boolean;
 }) => {
 	const dir = tempDir("gatewai-alerts-");
 	writeFileSync(join(dir, "alerts.json"), JSON.stringify({ rules: options.rules }));
@@ -209,7 +210,7 @@ const testEnv = (options: {
 		Layer.provideMerge(
 			ConfigProvider.layer(
 				ConfigProvider.fromUnknown({
-					GATEWAI_DB_PATH: join(dir, "a.sqlite"),
+					GATEWAI_DB_PATH: options.persistent ? join(dir, "a.sqlite") : ":memory:",
 					GATEWAI_ALERTS_FILE: join(dir, "alerts.json"),
 					GATEWAI_HOST_LABEL: "eu",
 					GATEWAI_CONSOLE_URL: "https://console.test/",
@@ -1013,7 +1014,11 @@ test("unused quota needs adjacent complete cycles for this window; a gap cannot 
 });
 
 test("forecast and low balance share one message across restart, lost readings and confirmed reset", async () => {
-	const { env, messages } = testEnv({ rules: [exhaustion, rule], telegram: true });
+	const { env, messages } = testEnv({
+		rules: [exhaustion, rule],
+		telegram: true,
+		persistent: true,
+	});
 	const run = (h: number, credential: Credential) =>
 		runAlerts({ observedAt: hour(h), credentials: [credential] }, hour(h));
 	await Effect.gen(function* () {

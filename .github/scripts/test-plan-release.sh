@@ -41,8 +41,8 @@ case_() {
   expect "$1"
 }
 case_ '[]' docs/a.md internal/README.md internal/a_test.go test/a.go .github/workflows/a.yml \
-  catalog/overlay/models.json console/README.md console/src/a.test.ts console/tla/a.tla
-case_ '["api"]' internal/registry/models/models.json
+  catalog/overlay/models.json catalog/refresh.sh internal/registry/models/models.json console/README.md console/src/a.test.ts console/tla/a.tla
+case_ '["api"]' catalog/models/models.json
 case_ '["api"]' Dockerfile.release
 case_ '["api"]' new-directory/a.go
 case_ '["console"]' console/src/a.ts

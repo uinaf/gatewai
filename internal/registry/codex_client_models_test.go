@@ -108,7 +108,7 @@ func TestEmbeddedCodexClientModelsCatalogIsValid(t *testing.T) {
 	}
 }
 
-func TestEmbeddedCodexClientModelsCatalogOmitsAudioForGPT55(t *testing.T) {
+func TestEmbeddedCodexClientModelsCatalogOmitsAudioForGPT62SolAndGPT55(t *testing.T) {
 	data, _ := GetCodexClientModelsSnapshot()
 	var payload struct {
 		Models []map[string]any `json:"models"`
@@ -124,7 +124,7 @@ func TestEmbeddedCodexClientModelsCatalogOmitsAudioForGPT55(t *testing.T) {
 		}
 	}
 
-	for _, slug := range []string{"gpt-5.5"} {
+	for _, slug := range []string{"gpt-6.2-sol", "gpt-5.5"} {
 		model, exists := bySlug[slug]
 		if !exists {
 			t.Fatalf("embedded catalog missing %s", slug)

@@ -2223,15 +2223,15 @@ func TestModelsWithClientVersionReturnsCodexCatalog(t *testing.T) {
 	if got := gpt55["apply_patch_tool_type"]; got != "freeform" {
 		t.Fatalf("gpt-5.5 apply_patch_tool_type = %#v, want freeform", got)
 	}
-	if got, _ := gpt55["minimal_client_version"].(string); got != "0.144.0" {
-		t.Fatalf("gpt-5.5 minimal_client_version = %#v, want 0.144.0", gpt55["minimal_client_version"])
+	if got, _ := gpt55["minimal_client_version"].(string); got != "0.124.0" {
+		t.Fatalf("gpt-5.5 minimal_client_version = %#v, want 0.124.0", gpt55["minimal_client_version"])
 	}
 	if got, _ := gpt55["max_tokens"].(float64); got != 64000 {
 		t.Fatalf("gpt-5.5 max_tokens = %v, want 64000", gpt55["max_tokens"])
 	}
 	serviceTiers, ok := gpt55["service_tiers"].([]any)
-	if !ok || len(serviceTiers) != 0 {
-		t.Fatalf("expected no gpt-5.5 service tiers, got %#v", gpt55["service_tiers"])
+	if !ok || !hasCodexServiceTier(serviceTiers, "priority") {
+		t.Fatalf("expected gpt-5.5 priority service tier, got %#v", gpt55["service_tiers"])
 	}
 	if custom == nil {
 		t.Fatal("expected custom model codex catalog entry")
@@ -2330,9 +2330,9 @@ func TestModelsWithClientVersionReturnsCodexCatalog(t *testing.T) {
 			olderMinVersions[slug], _ = model["minimal_client_version"].(string)
 		}
 	}
-	for slug, want := range map[string]string{"gpt-5.5": "0.144.0", "custom-codex-model-test": "0.124.0"} {
-		if got := olderMinVersions[slug]; got != want {
-			t.Fatalf("older client %s minimal_client_version = %q, want %s", slug, got, want)
+	for _, slug := range []string{"gpt-5.5", "custom-codex-model-test"} {
+		if got := olderMinVersions[slug]; got != "0.124.0" {
+			t.Fatalf("older client %s minimal_client_version = %q, want 0.124.0", slug, got)
 		}
 	}
 }
@@ -2595,6 +2595,19 @@ func codexClientTestPriority(raw any) int {
 	default:
 		return -1
 	}
+}
+
+func hasCodexServiceTier(tiers []any, id string) bool {
+	for _, raw := range tiers {
+		tier, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if tierID, _ := tier["id"].(string); tierID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func codexClientTestMaxTemplatePriority(t *testing.T) int {

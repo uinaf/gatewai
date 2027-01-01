@@ -93,6 +93,11 @@ jobs:
           go-version-file: .go-version
           cache: false
       - *go-cache
+      # The Go jobs test upstream's catalog. The image gets ours.
+      - name: Embed the released model catalog
+        run: |
+          cp catalog/models/*.json internal/registry/models/
+          go test ./internal/registry -run '^TestUinafEmbeddedCatalogsAreValid$'
       - parallel:
           - run: go vet ./...
           - name: Verify usage delivery and build the API image

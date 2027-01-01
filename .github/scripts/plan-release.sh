@@ -15,7 +15,8 @@ changed() {
     ! git diff --quiet "$base" HEAD -- "$@" ':(exclude)*.md' ':(exclude)*_test.go' ':(exclude)*.test.*'
 }
 images=()
-if changed . ':(exclude)console' ':(exclude).github' ':(exclude)catalog' ':(exclude)docs' \
+if changed . ':(exclude)console' ':(exclude).github' ':(exclude)docs' \
+  ':(exclude,glob)catalog/*' ':(exclude)catalog/overlay' ':(exclude)internal/registry/models' \
   ':(exclude)examples' ':(exclude)test' ':(exclude)assets' ':(exclude)renovate.json'; then
   images+=('"api"')
 fi

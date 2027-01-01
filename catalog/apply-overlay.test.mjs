@@ -84,7 +84,7 @@ test('duplicate overlay client models still reject missing inheritance templates
 
 test('the committed catalog includes every overlay model', async () => {
   const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'));
-  const built = '../internal/registry/models/';
+  const built = 'models/';
   const [models, overlay] = [await read(`${built}models.json`), await read('overlay/models.json')];
   for (const [section, entries] of Object.entries(overlay)) {
     for (const { id } of entries) assert.ok(models[section].some((m) => m.id === id), `run catalog/refresh.sh: ${section}/${id}`);

@@ -53,5 +53,5 @@ To pin a release by hand, set the tag in `.gitmodules` and check out the same ta
 
 - On PRs, [Verify](.github/workflows/verify.yml) builds both images and tests touched Go packages, or all packages on CLIProxyAPI updates.
 - With `PUBLISH_IMAGES=true` on `main`, [Release](.github/workflows/release.yml) compares pushes with the last successful release. [The planner](.github/scripts/plan-release.sh) ignores Markdown. Manual runs or no baseline select both images.
-- If any image qualifies, Verify runs the full suite and builds both. Release publishes only selected images to GHCR. It never deploys.
+- If any image qualifies, Verify runs the full suite and builds both. Release publishes only the selected images, exactly as tested, to GHCR. It never deploys.
 - Tags combine the CLIProxyAPI version and run number. Published tags are immutable.

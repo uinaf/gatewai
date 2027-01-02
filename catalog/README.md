@@ -15,7 +15,7 @@ node --test catalog/*.test.mjs
 ## Add a model
 
 1. Add the entry to its section in `overlay/models.json`. Set `_after` to the
-   ID it follows, or omit it to append. For Codex, copy the official entry from
+   ID it follows, or omit it to append. For Codex, also copy the official entry from
    [openai/codex](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
    into `overlay/codex_client_models.json`. Set `$inherit` to the closest
    upstream slug to fill missing fields such as `base_instructions`.

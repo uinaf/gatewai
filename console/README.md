@@ -28,9 +28,10 @@ docker run --rm --network host --read-only --tmpfs /tmp \
 
 Open [the console](http://127.0.0.1:8080). If the ledger stays empty, check
 [collector health](http://127.0.0.1:8080/healthz). `ok` only means SQLite
-responded. Check `collector.blocked` and `collector.lastError`: `pop` covers
-queue delivery, `usage` covers provider readings. Quota can still show the
-last successful reading.
+responded. Check `collector.blocked` and `collector.lastError`. `pop:`,
+`usage batch blocked` and `gateway usage storage failed` mean queue delivery.
+`usage:` means provider readings. Quota can still show the last successful
+reading.
 
 Upgrade the gateway first. Durable queues require the v8
 [acknowledgement endpoint](../docs/usage-queue.md).

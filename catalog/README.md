@@ -1,11 +1,13 @@
 # Model catalog
 
-The released gateway serves [upstream's models](https://github.com/router-for-me/models),
-pinned in `upstream/`, plus our [overlay](overlay/). Upstream wins when both have a model.
-`scripts/tree.sh` merges them into `models/`, and a release build embeds the result.
-Upstream's own tests run against the models in its release. After a change here, check it:
+Release builds embed `catalog/models/`, generated from the pinned
+[upstream catalog](https://github.com/router-for-me/models) in `catalog/upstream/`
+and our [overlay](overlay/). Upstream wins duplicate additions. Overrides
+and removals still apply. Upstream tests use CLIProxyAPI's own catalog.
+After edits, check from the repository root:
 
 ```sh
+git submodule update --init
 scripts/tree.sh
 node --test catalog/*.test.mjs
 ```
@@ -13,18 +15,19 @@ node --test catalog/*.test.mjs
 ## Add a model
 
 1. Add the entry to its section in `overlay/models.json`. Set `_after` to the
-   ID it follows in listings. For a Codex model, also copy the official entry from
+   ID it follows, or omit it to append. For Codex, also copy the official entry from
    [openai/codex](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
    into `overlay/codex_client_models.json`. Set `$inherit` to the closest
-   upstream slug to fill fields that file lacks, such as `base_instructions`.
+   upstream slug to fill missing fields such as `base_instructions`.
+   The merged entry needs a numeric `priority` for ordering.
 2. Check capabilities against the live provider API, especially Claude thinking
    modes and Codex effort levels. Cite the call in the pull request.
 
 ## Correct an upstream value
 
 Add the fields to `overlay/overrides.json` under the catalog file, section and
-ID. Overrides replace top-level fields only. Use the value the live provider
-API reports, and cite the call in the pull request.
+ID. Overrides replace top-level fields only and exclude `codex_client_models.json`.
+Use the live provider API's value and cite the call in the pull request.
 
 ## Remove a model
 

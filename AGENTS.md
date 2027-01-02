@@ -1,17 +1,14 @@
 # AGENTS.md
 
-gatewai is CLIProxyAPI, pinned as a submodule, plus our patches, our own files and a web UI.
-
-- `cliproxyapi/`: the upstream release. Never edit it.
-- `patches/`: changes to upstream files, one topic per patch. The message says why.
-- `overlay/`: our own Go files, at their place in the upstream tree. Name new ones `uinaf_*.go`.
-- `deps/go.mod`: dependencies we need newer than upstream has them. Go uses the higher version.
-- `catalog/`: the models we serve: upstream's, pinned as a submodule, plus ours. See its [README](catalog/README.md).
-- `console/`: the web UI. See its [AGENTS.md](console/AGENTS.md).
+- Never edit `cliproxyapi/`, the pinned upstream submodule.
+- `patches/` changes upstream files. Keep one topic per patch and explain why.
+- `overlay/` mirrors upstream paths for our Go files. Name new files `uinaf_*.go`.
+- Pin newer dependencies in `deps/go.mod`. Go selects the higher version.
+- See the [model catalog](catalog/README.md) and [console instructions](console/AGENTS.md).
 
 ## Build and test
 
-`scripts/tree.sh` builds `tree/` from the parts above. Run Go there, and follow `tree/AGENTS.md` for Go code.
+Run Go in `tree/`. Follow `tree/AGENTS.md` for Go code.
 
 ```bash
 git submodule update --init
@@ -33,8 +30,9 @@ git add -A && git commit -m "topic" -m "Why we need it" # or add one
 ../scripts/tree.sh save                                 # write patches/ and overlay/
 ```
 
-Add a new file of ours to `overlay/` itself, then run `scripts/tree.sh`.
-Keep changes that only touch tests in `steady-tests`. They release nothing.
+`save` requires a clean `tree/` and only copies back existing overlay files.
+Add new ones directly to `overlay/`, then run `scripts/tree.sh` from the root.
+Keep test-only changes in `steady-tests` so they don't trigger a release.
 
 ## When a patch no longer fits
 
@@ -47,11 +45,13 @@ git add -A && git am --continue  # repeat until all patches are in
 ../scripts/tree.sh save
 ```
 
-If upstream now does the same, run `git am --skip` instead.
+If upstream now does the same, run `git am --skip` instead of continuing that patch.
+After saving, rerun `scripts/tree.sh` from the root: the conflict stopped workspace and catalog generation.
 To pin a release by hand, set the tag in `.gitmodules` and check out the same tag in `cliproxyapi/`.
 
 ## Releases
 
-- [Verify](.github/workflows/verify.yml) tests what we touch, and everything when CLIProxyAPI is updated. Before a [release](.github/workflows/release.yml) it runs upstream's whole suite on that commit, and publishes the images it built and tested.
-- A version is the CLIProxyAPI version plus the run number, such as `8.2.0.57`. It never changes once published.
-- [plan-release.sh](.github/scripts/plan-release.sh) decides which images a commit ships.
+- On PRs, [Verify](.github/workflows/verify.yml) builds both images and tests touched Go packages, or all packages on CLIProxyAPI updates.
+- With `PUBLISH_IMAGES=true` on `main`, [Release](.github/workflows/release.yml) compares pushes with the last successful release. [The planner](.github/scripts/plan-release.sh) ignores Markdown. Manual runs or no baseline select both images.
+- If any image qualifies, Verify runs the full suite and builds both. Release publishes only selected images to GHCR. It never deploys.
+- Tags combine the CLIProxyAPI version and run number. Published tags are immutable.
